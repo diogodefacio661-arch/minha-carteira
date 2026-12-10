@@ -1,0 +1,249 @@
+/* Vencimentos, avisos e arquivo de calendário. Roda na página e no service worker. */
+(function (g) {
+  'use strict';
+  const C = g.Calc;
+  const plural = (n, um, varios) => n + ' ' + (n === 1 ? um : varios);
+
+  /* ============ Eventos: vencimentos agrupados por data e banco, mais os lembretes ============ */
+  function eventos(est, hj) {
+    const mapa = new Map();
+    for (const p of est.posicoes) {
+      if (!p.vencimento) continue;
+      const tipo = C.ehCampanha(p) ? 'campanha' : 'vencimento';
+      const id = p.vencimento + '|' + p.banco + '|' + tipo;
+      const e = mapa.get(id) || { id, data: p.vencimento, tipo, banco: p.banco, itens: [], valor: 0 };
+      const s = C.situacao(p, est.ctx, hj);
+      e.itens.push({ p, s });
+      e.valor += s.valor;
+      mapa.set(id, e);
+    }
+    const lista = [...mapa.values()];
+    for (const e of lista) {
+      const prods = [...new Set(e.itens.map(x => x.p.produto))];
+      const taxas = [...new Set(e.itens.map(x => C.textoTaxa(x.p.idx, x.p.taxa)))];
+      e.produto = prods.length === 1 ? prods[0] : plural(e.itens.length, 'aplicação', 'aplicações');
+      if (prods.length === 1 && e.itens.length > 1) e.produto += ' (' + e.itens.length + ')';
+      e.taxa = taxas.length <= 2 ? taxas.join(' e ') : taxas.length + ' taxas diferentes';
+    }
+    for (const l of est.lembretes) if (l.data && !l.feito) lista.push({ id: 'l|' + l.id + '|' + l.data, data: l.data, tipo: 'lembrete', texto: l.texto, lembrete: l, itens: [], valor: 0 });
+    for (const e of lista) e.dias = C.dias(hj, e.data);
+    return lista.sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : b.valor - a.valor);
+  }
+
+  /* janela de até 3 dias em que muito dinheiro vence junto */
+  function dataCritica(lista, total, hj) {
+    const fut = lista.filter(e => e.valor > 0 && e.dias >= 0 && e.dias <= 150);
+    let melhor = null;
+    for (const ini of fut) {
+      const dentro = fut.filter(e => e.dias >= ini.dias && e.dias <= ini.dias + 2);
+      const valor = dentro.reduce((s, e) => s + e.valor, 0);
+      if (!melhor || valor > melhor.valor + 0.01) melhor = { de: ini.data, ate: dentro[dentro.length - 1].data, valor, eventos: dentro };
+    }
+    if (!melhor || !total || melhor.valor / total < 0.25 || melhor.eventos.length < 2) return null;
+    melhor.fatia = melhor.valor / total;
+    melhor.dias = C.dias(hj, melhor.de);
+    return melhor;
+  }
+  const textoDatas = (de, ate) => de === ate ? C.dataBR(de)
+    : (de.slice(0, 7) === ate.slice(0, 7) ? de.slice(8, 10) : C.dataBR(de)) + ' e ' + C.dataBR(ate);
+
+  /* ============ Avisos da tela inicial ============ */
+  const ORDEM = { critico: 0, serio: 1, aviso: 2, info: 3 };
+
+  function textoTaxasErradas(erradas) {
+    const g = new Map();
+    for (const x of erradas) {
+      const k = x.p.banco + ': anotado ' + C.num(x.c.cadastrada, 1) + '% do CDI, pelo saldo rende ';
+      if (!g.has(k)) g.set(k, new Set());
+      g.get(k).add(x.c.sugerida);
+    }
+    return [...g].map(([k, v]) => k + [...v].sort((a, b) => a - b).map(n => C.num(n, 1) + '%').join(' ou ')).join('. ') + '.';
+  }
+
+  function alertas(est, hj) {
+    const A = [];
+    const add = (id, nivel, titulo, texto, acao, dispensa) => A.push({ id, nivel, titulo, texto, acao, dispensa: !!dispensa });
+    const cfg = est.cfg, limite = cfg.diasAviso || 15;
+    const evs = eventos(est, hj);
+    const r = C.resumo(est.posicoes, est.ctx, hj);
+
+    for (const e of evs) {
+      if (e.tipo === 'lembrete') {
+        if (e.dias <= limite) add('lem|' + e.id, e.dias < 0 ? 'serio' : 'aviso', e.texto, (e.dias < 0 ? 'Era para ' : 'Até ') + C.dataBR(e.data) + ' · ' + C.falta(e.dias), { a: 'lembrete', v: e.lembrete.id, t: 'Ver' });
+        continue;
+      }
+      if (e.dias > limite) continue;
+      const camp = e.tipo === 'campanha';
+      const oque = C.brl(e.valor) + ' · ' + e.produto + ' · ' + e.taxa;
+      const nota = C.notaData(e.data);
+      if (e.dias < 0) {
+        add('ven|' + e.id, 'critico', (camp ? 'Campanha acabou ' : 'Venceu ') + C.falta(e.dias) + ': ' + e.banco,
+          oque + '. ' + (camp ? 'A taxa pode ter caído: confira no banco.' : 'Confira no banco se reaplicou sozinho e a que taxa.'), { a: 'resolver', v: e.itens.map(x => x.p.id).join(','), t: 'Resolver' });
+      } else {
+        add('ven|' + e.id + (e.dias === 0 ? '|h' : ''), e.dias <= 3 ? 'critico' : 'serio', (camp ? 'Campanha acaba ' : 'Vence ') + C.falta(e.dias) + ': ' + e.banco,
+          oque + ' · ' + C.semana(e.data) + ', ' + C.dataBR(e.data) + (nota ? ' (' + nota + ')' : ''), { a: 'evento', v: e.itens.map(x => x.p.id).join(','), t: 'Ver' });
+      }
+    }
+
+    /* a taxa anotada não bate com o que o saldo rendeu */
+    const erradas = est.posicoes.map(p => ({ p, c: C.conferirTaxa(p, est.ctx) })).filter(x => x.c);
+    if (erradas.length) {
+      const menos = erradas.filter(x => x.c.medida < x.c.cadastrada).length;
+      add('taxa|' + erradas.map(x => x.p.id).sort().join(','), 'serio',
+        plural(erradas.length, 'aplicação rende', 'aplicações rendem') + (menos === erradas.length ? ' menos que o anotado' : ' diferente do anotado'),
+        textoTaxasErradas(erradas),
+        { a: 'conferirTaxas', t: 'Corrigir' });
+    }
+
+    const crit = dataCritica(evs, r.total, hj);
+    if (crit && crit.dias > limite) {
+      add('crit|' + crit.de + '|' + crit.ate, 'aviso', C.brl0(crit.valor) + ' vencem juntos ' + C.falta(crit.dias),
+        Math.round(crit.fatia * 100) + '% da carteira muda de regra entre ' + textoDatas(crit.de, crit.ate) + '.', { a: 'ir', v: 'agenda', t: 'Ver' }, true);
+    }
+
+    for (const p of est.posicoes) {
+      if (!p.teto) continue;
+      const s = C.situacao(p, est.ctx, hj);
+      const pesa = s.perdaTeto != null ? s.perdaTeto >= 5 : s.excesso >= Math.max(50, p.teto * 0.01);
+      if (pesa) add('teto|' + p.id, 'aviso', 'Passou do teto: ' + p.banco, p.produto + ' tem ' + C.brl(s.excesso) + ' acima de ' + C.brl0(p.teto) +
+        (p.taxaAcima != null ? ', que rendem só ' + C.textoTaxa(p.idx, p.taxaAcima) + ' (menos ' + C.brl(s.perdaTeto) + ' por ano).' : '.'), { a: 'abrir', v: p.id, t: 'Ver' });
+    }
+
+    if (est.ofertas.length && r.total > 0) {
+      const ate = C.soma(hj, cfg.prazo || 90);
+      const t = C.trocas(est, ate, hj);
+      if (t.total >= 10) add('troca|' + Math.round(t.total / 10) + '|' + t.lista.length, 'info',
+        plural(t.lista.length, 'aplicação rende', 'aplicações rendem') + ' abaixo da melhor opção com vaga',
+        'Trocar ' + C.brl0(t.valor) + ' daria ' + C.brl(t.total) + ' a mais até ' + C.dataBR(ate) + ', já sem IR e IOF.', { a: 'comparar', v: 'trocar', t: 'Comparar' }, true);
+    }
+
+    const ir = est.posicoes.map(p => ({ p, s: C.situacao(p, est.ctx, hj) }))
+      .filter(x => x.s.faixa && !x.s.vencida && x.s.faixa.emDias <= 30 && x.s.faixa.economia >= 5)
+      .sort((a, b) => a.s.faixa.emDias - b.s.faixa.emDias);
+    for (const x of ir.slice(0, 2)) {
+      add('ir|' + x.p.id + '|' + x.s.faixa.data, 'info', 'IR cai de ' + C.num(x.s.faixa.de) + '% para ' + C.num(x.s.faixa.para) + '% ' + C.falta(x.s.faixa.emDias),
+        x.p.banco + ' · ' + C.brl(x.s.valor) + ': resgatar só a partir de ' + C.dataBR(x.s.faixa.data) + ' economiza ' + C.brl(x.s.faixa.economia) + '.', { a: 'abrir', v: x.p.id, t: 'Ver' }, true);
+    }
+
+    const semData = est.posicoes.filter(p => { const s = C.situacao(p, est.ctx, hj); return s.saque.estimado && s.valor >= 10; });
+    if (semData.length) add('semdata|' + semData.map(p => p.id).sort().join(','), 'info', 'Falta a data de ' + plural(semData.length, 'aplicação', 'aplicações'),
+      [...new Set(semData.map(p => p.banco))].join(' e ') + ': sem ela, o líquido de hoje é estimado.', { a: 'semData', t: 'Completar' }, true);
+
+    if (est.cdiMudou && C.dias(est.cdiMudou.em, hj) <= 10) {
+      add('cdi|' + est.cdiMudou.em, 'info', 'O CDI mudou de ' + C.pct(est.cdiMudou.de) + ' para ' + C.pct(est.cdiMudou.para), 'Todas as taxas do app já foram recalculadas.', null, true);
+    }
+    const novas = novasNoMercado(est, r);
+    if (novas.length) add('merc|' + novas[0].id + '|' + novas.length, 'info', plural(novas.length, 'taxa nova', 'taxas novas') + ' no mercado acima da sua média',
+      novas.slice(0, 2).map(o => o.banco + ' ' + (o.min != null ? 'até ' : '') + C.textoTaxa(o.idx, o.taxa)).join(' · '), { a: 'comparar', v: 'mercado', t: 'Ver' }, true);
+
+    for (const b of r.bancos) {
+      if (b.total > 250000) add('fgc|' + b.banco, 'aviso', b.banco + ' passou do limite do FGC', 'São ' + C.brl0(b.total) + '; a garantia cobre R$ 250 mil por CPF em cada instituição.', { a: 'verBanco', v: b.banco, t: 'Ver' });
+      else if (r.bancos.length > 1 && b.fatia > 0.5 && r.total > 10000) add('conc|' + b.banco, 'info', b.banco + ' concentra ' + Math.round(b.fatia * 100) + '% do dinheiro', 'Dentro do limite do FGC (R$ 250 mil por instituição).', null, true);
+    }
+
+    const velhas = est.ofertas.filter(o => o.disponivel !== false && o.verificadaEm && C.dias(o.verificadaEm, hj) > 30);
+    if (velhas.length) add('ofv|' + velhas.length + '|' + hj.slice(0, 7), 'info', plural(velhas.length, 'taxa sua foi conferida', 'taxas suas foram conferidas') + ' há mais de 30 dias', 'Confira no app do banco se ainda valem.', { a: 'comparar', v: 'opcoes', t: 'Conferir' }, true);
+
+    if (est.ind.cdiAte && C.uteis(est.ind.cdiAte, hj) > 6) add('cdiv|' + est.ind.cdiAte, 'aviso', 'CDI sem atualizar desde ' + C.dataBR(est.ind.cdiAte), 'Abra o app com internet para buscar no Banco Central.', { a: 'atualizar', t: 'Atualizar' });
+
+    if (est.posicoes.length && (!cfg.ultimoBackup || C.dias(cfg.ultimoBackup, hj) > 30)) {
+      add('backup|' + hj.slice(0, 7), 'aviso', 'Faça um backup', cfg.ultimoBackup ? 'O último foi em ' + C.dataBR(cfg.ultimoBackup) + '. Os dados só existem neste aparelho.' : 'Os dados só existem neste aparelho.', { a: 'exportar', t: 'Salvar' }, true);
+    }
+
+    const disp = cfg.dispensados || {};
+    return A.filter(a => !(a.dispensa && disp[a.id] && C.dias(disp[a.id], hj) < 30)).sort((a, b) => ORDEM[a.nivel] - ORDEM[b.nivel]);
+  }
+
+  /* ofertas do mercado que ainda não foram vistas e rendem mais que a média da carteira */
+  function novasNoMercado(est, r) {
+    const v = est.cfg.vistas;
+    if (!Array.isArray(v) || !r.total) return [];
+    const visto = new Set(v);
+    return est.mercado.ofertas.filter(o => !visto.has(o.id) && !o.promo && C.emCDI(aaMercado(o, est.ctx), est.ctx) > Math.max(105, r.cdi))
+      .sort((a, b) => aaMercado(b, est.ctx) - aaMercado(a, est.ctx));
+  }
+  /* taxa anual comparável: LCI e LCA, que não pagam IR, entram como se pagassem */
+  const IR_PRAZO = { ate1: 0.2, '1a3': 0.175, '3mais': 0.15 };
+  function aaMercado(o, ctx) {
+    const aa = C.anual(o.idx, o.taxa, ctx);
+    return o.tipo === 'LCI' || o.tipo === 'LCA' ? aa / (1 - (IR_PRAZO[o.prazo] || 0.175)) : aa;
+  }
+
+  /* ============ Notificações do aparelho ============ */
+  /* o que merece notificação hoje; 'chave' evita repetir a mesma */
+  function notificacoes(est, hj) {
+    const marcos = [...new Set([0, 1, 3, 7, est.cfg.diasAviso || 15])].sort((a, b) => a - b);
+    const ja = est.cfg.avisados || {};
+    const saida = [];
+    for (const e of eventos(est, hj)) {
+      if (e.dias < -5) continue;
+      const marco = e.dias < 0 ? -1 : marcos.find(m => e.dias <= m);
+      if (marco == null) continue;
+      const chave = e.id + '|' + marco;
+      if (ja[chave]) continue;
+      const quando = C.falta(e.dias);
+      const titulo = e.tipo === 'lembrete' ? e.texto
+        : e.tipo === 'campanha' ? (e.dias < 0 ? 'Campanha acabou ' : 'Campanha acaba ') + quando + ': ' + e.banco
+          : (e.dias < 0 ? 'Venceu ' : 'Vence ') + quando + ': ' + e.banco;
+      const corpo = e.tipo === 'lembrete' ? 'Até ' + C.dataBR(e.data) + ' (' + quando + ')'
+        : (est.cfg.oculto ? '' : C.brl(e.valor) + ' · ') + e.produto + (e.dias >= 0 ? ' · ' + C.dataBR(e.data) : e.tipo === 'campanha' ? '. A taxa pode ter caído: confira no banco.' : '. Confira se o banco reaplicou e a que taxa.');
+      saida.push({ chave, titulo, corpo, tag: e.id });
+    }
+    return saida;
+  }
+
+  /* ============ Arquivo .ics ============ */
+  const escIcs = s => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  function dobrar(linha) {            // no máximo 75 bytes por linha, sem partir letra acentuada
+    const enc = new TextEncoder();
+    const partes = [];
+    let atual = '', tam = 0;
+    for (const ch of linha) {
+      const n = enc.encode(ch).length;
+      if (tam + n > (partes.length ? 74 : 75)) { partes.push(atual); atual = ''; tam = 0; }
+      atual += ch; tam += n;
+    }
+    partes.push(atual);
+    return partes.join('\r\n ');
+  }
+  function ics(est, hj, op) {
+    const porData = new Map();
+    for (const e of eventos(est, hj)) {
+      if (e.dias < 0) continue;
+      if (!porData.has(e.data)) porData.set(e.data, []);
+      porData.get(e.data).push(e);
+    }
+    const carimbo = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Minha Carteira//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Vencimentos da carteira'];
+    let qtd = 0;
+    const evento = (uid, data, resumo, desc, alarmes) => {
+      qtd++;
+      L.push('BEGIN:VEVENT', 'UID:' + uid + '@minha-carteira', 'DTSTAMP:' + carimbo,
+        'DTSTART;VALUE=DATE:' + data.replace(/-/g, ''), 'DTEND;VALUE=DATE:' + C.soma(data, 1).replace(/-/g, ''),
+        'SUMMARY:' + escIcs(resumo), 'DESCRIPTION:' + escIcs(desc), 'TRANSP:TRANSPARENT');
+      for (const a of alarmes) L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:' + a, 'DESCRIPTION:' + escIcs(resumo), 'END:VALARM');
+      L.push('END:VEVENT');
+    };
+    const antes = est.cfg.diasAviso || 15;
+    for (const [data, es] of porData) {
+      const comValor = es.filter(e => e.valor > 0);
+      const bancos = [...new Set(comValor.map(e => e.banco))].join(' e ');
+      const soma = comValor.reduce((s, e) => s + e.valor, 0);
+      const val = op.valores && soma ? ' (' + C.brl(soma).replace(/\u00a0/g, ' ') + ')' : '';
+      const so = es.filter(e => e.tipo === 'lembrete').map(e => e.texto);
+      const nucleo = bancos ? bancos + val : so.join(' · ');
+      const linhas = es.map(e => e.tipo === 'lembrete' ? '• ' + e.texto
+        : '• ' + e.banco + ' · ' + e.produto + ' · ' + e.taxa + (op.valores ? ' · ' + C.brl(e.valor).replace(/\u00a0/g, ' ') : '') + (e.tipo === 'campanha' ? ' (fim da campanha)' : ''));
+      const nota = C.notaData(data);
+      const desc = linhas.join('\n') + (nota ? '\n' + nota : '') + (bancos ? '\nAntes da data: decidir para onde vai, para o banco não reaplicar a uma taxa menor.' : '');
+      const verbo = comValor.some(e => e.tipo === 'vencimento') ? 'Vence' : 'Campanha acaba';
+      evento('dia-' + data, data, bancos ? verbo + ' hoje: ' + nucleo : nucleo, desc, ['-PT15H', 'PT9H']);
+      const prev = C.soma(data, -antes);
+      if (op.antes && bancos && prev > hj) evento('antes-' + data, prev, verbo + ' em ' + antes + ' dias: ' + nucleo, C.dataBR(data) + '\n' + desc, ['PT9H']);
+    }
+    L.push('END:VCALENDAR');
+    return { texto: L.map(dobrar).join('\r\n') + '\r\n', qtd, datas: porData.size };
+  }
+
+  g.Agenda = { eventos, dataCritica, textoDatas, alertas, novasNoMercado, aaMercado, notificacoes, ics, plural };
+})(typeof self !== 'undefined' ? self : this);

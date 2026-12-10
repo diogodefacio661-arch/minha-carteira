@@ -1,0 +1,65 @@
+# Publica o app no GitHub Pages e busca as taxas dos bancos todo dia.
+# No repositório: Settings > Pages > Source = GitHub Actions.
+#
+# Segurança: só roda com alteração feita pelo dono em "main", pelo relógio ou pelo botão; pedido de
+# alteração de outra pessoa não aciona nada. Cada etapa só tem a permissão que usa, e as ações do
+# GitHub estão presas a uma versão exata.
+name: Publicar app e atualizar taxas
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "20 10 * * *"     # 07:20 de Brasília
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write         # só para guardar o taxas.json do dia
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1            # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0        # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Buscar as taxas
+        run: python coletor/atualizar_taxas.py taxas.json || echo "Seguem as taxas anteriores."
+      - name: Guardar as taxas
+        if: github.event_name != 'push'
+        run: |
+          if [ -n "$(git status --porcelain taxas.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add taxas.json
+            git commit -m "Taxas do dia"
+            git push
+          fi
+      - name: Separar só o que vai para a página
+        run: |
+          mkdir _site
+          cp -r index.html estilo.css manifest.webmanifest sw.js taxas.json js icones _site/
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9   # v5.0.0
+        with:
+          path: _site
+
+  publicar:
+    needs: preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346            # v5.0.1

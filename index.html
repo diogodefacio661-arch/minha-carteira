@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- A página só conversa com ela mesma e com o Banco Central: nenhum dado sai do aparelho. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.bcb.gov.br; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Minha Carteira</title>
+<meta name="description" content="Aplicações, vencimentos e taxas em um lugar só. Os dados ficam no aparelho.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f4f1">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d110f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Carteira">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icones/icone-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icones/icone-180.png">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<header class="topo">
+  <h1>Minha Carteira</h1>
+  <button type="button" class="redondo" id="bt-olho" data-a="olho" aria-label="Esconder valores"></button>
+  <button type="button" class="redondo" id="bt-atualizar" data-a="atualizar" aria-label="Atualizar taxas"></button>
+</header>
+
+<main id="tela"><p class="carregando">Abrindo…</p></main>
+
+<nav class="abas" id="abas" aria-label="Telas"></nav>
+
+<dialog id="folha" aria-labelledby="folha-titulo"></dialog>
+<div id="recado" popover="manual" role="status" aria-live="polite"></div>
+<noscript><p class="carregando">Este aplicativo precisa de JavaScript ligado.</p></noscript>
+
+<script src="js/calculo.js"></script>
+<script src="js/dados.js"></script>
+<script src="js/agenda.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
