@@ -419,11 +419,127 @@
     return { lista, presas, total: lista.reduce((x, y) => x + y.ganho, 0), valor: lista.reduce((x, y) => x + y.s.valor, 0) };
   }
 
+  /* ============ Tesouro Direto ============ */
+  const CUSTODIA = 0.2;     // B3, % ao ano; no Tesouro Selic só sobre o que passa de R$ 10 mil
+  /* a taxa do título no formato das taxas do app, já sem a custódia */
+  function taxaTesouro(t, ctx) {
+    if (t.idx === 'SELIC') return { idx: 'CDI', taxa: Math.round(emCDI((Math.pow(1 + ctx.cdi, 252) * (1 + t.taxa / 100) - 1) * 100, ctx) * 10) / 10 };
+    return { idx: t.idx, taxa: Math.round(((1 + t.taxa / 100) / (1 + CUSTODIA / 100) - 1) * 10000) / 100 };
+  }
+
+  /* ============ Notas de 0 a 10: rendimento (contra o mercado), segurança (garantia) e liquidez ============
+     Regras fixas e explicadas na tela; não é recomendação de investimento. */
+  const IR_CLASSE = { diaria: 20, ate1: 20, '1a3': 17.5, '3mais': 15 };
+  const ORDEM_CLASSE = { diaria: 0, ate1: 1, '1a3': 2, '3mais': 3 };
+  const classeDias = d => d == null ? 'diaria' : d <= 360 ? 'ate1' : d <= 1080 ? '1a3' : '3mais';
+  /* % do CDI de um CDB que deixaria o mesmo líquido: LCI, LCA e poupança pagam menos IR, então valem mais */
+  function pctComparavel(aa, ir, ctx, classe) {
+    const t = (IR_CLASSE[classe] || 20) / 100;
+    const fica = ir.isento ? 1 : ir.fixo ? 1 - ir.fixo / 100 : 1 - t;
+    return emCDI(aa * fica / (1 - t), ctx);
+  }
+  const SEM_IR = { isento: false, fixo: null };
+  const ehLetra = tipo => tipo === 'LCI' || tipo === 'LCA';
+  function candMercado(o, ctx, hj) {
+    const classe = o.resgate === 'diaria' ? 'diaria' : o.prazo, ir = ehLetra(o.tipo) ? irOferta({ letra: true }, hj) : SEM_IR;
+    return { fonte: 'mercado', id: o.id, classe, carencia: o.resgate === 'carencia', ir, regra: { idx: o.idx, taxa: o.taxa }, minimo: o.aplicMin || 0, banco: o.banco, tipo: o.tipo,
+      nome: o.banco + ' · ' + o.tipo + ' ' + (o.min != null ? 'até ' : '') + textoTaxa(o.idx, o.taxa), pct: pctComparavel(anual(o.idx, o.taxa, ctx), ir, ctx, classe) };
+  }
+  function candTesouro(t, ctx, hj) {
+    const x = taxaTesouro(t, ctx), classe = t.idx === 'SELIC' ? 'diaria' : classeDias(dias(hj, t.venc));
+    return { fonte: 'tesouro', id: t.nome, classe, ir: SEM_IR, regra: x, minimo: 0, banco: 'Tesouro Direto', nome: t.nome, venc: t.venc, mercadoDiario: t.idx !== 'SELIC',
+      pct: pctComparavel(anual(x.idx, x.taxa, ctx), SEM_IR, ctx, classe) };
+  }
+  /* tudo o que dá para aplicar hoje: mercado (só taxa única, sem promoção), as suas taxas com vaga e o Tesouro */
+  function candidatos(est, hj) {
+    const l = [], ctx = est.ctx, m = est.mercado || {};
+    for (const o of m.ofertas || []) if (!o.promo && o.min == null) l.push(candMercado(o, ctx, hj));
+    for (const o of est.ofertas || []) {
+      if (o.disponivel === false || (o.fim && o.fim <= hj) || (o.abreAte && o.abreAte < hj)) continue;
+      const livre = vaga(o, est.posicoes, ctx, hj);
+      if (livre < 1) continue;
+      const classe = o.liquidez === 'vencimento' ? classeDias(o.prazoDias) : 'diaria', ir = irOferta(o, hj);
+      l.push({ fonte: 'taxas', id: o.id, classe, ir, regra: regraOferta(o), minimo: o.minimo || 0, livre, oferta: o, banco: o.banco, produto: o.produto, garantia: o.garantia,
+        nome: o.banco + ' · ' + o.produto + ' ' + textoTaxa(o.idx, o.taxa), pct: pctComparavel(anual(o.idx, o.taxa, ctx), ir, ctx, classe) });
+    }
+    for (const t of (m.tesouro && m.tesouro.titulos) || []) l.push(candTesouro(t, ctx, hj));
+    return l.sort((a, b) => b.pct - a.pct);
+  }
+  /* o que mais rende com resgate igual ou mais fácil, que aceite o valor */
+  const melhorPara = (cands, classe, valor, pular) =>
+    cands.find(c => ORDEM_CLASSE[c.classe] <= ORDEM_CLASSE[classe] && !(c.minimo > valor) && !(pular && pular(c))) || null;
+
+  const GARANTIA = { tesouro: 'Tesouro Nacional', fgc: 'FGC', conta: 'conta de pagamento (sem FGC)', sem: 'sem garantia' };
+  function garantiaDe(x) {
+    if (GARANTIA[x.garantia]) return { tipo: x.garantia, estimada: false };
+    const t = ' ' + norm([x.banco, x.produto, x.nome, x.tipo].filter(Boolean).join(' ')) + ' ';
+    if (/ tesouro /.test(t)) return { tipo: 'tesouro', estimada: false };
+    if (/ (cri|cra|debentures?|fundos?|fii|acoes|cripto) /.test(t)) return { tipo: 'sem', estimada: true };
+    if (/ (cdb|rdb|lci|lca|lc|lig|poupanca) /.test(t)) return { tipo: 'fgc', estimada: false };
+    if (/ (saldo|conta|carteira) /.test(t)) return { tipo: 'conta', estimada: true };
+    if (/ (cofrinhos?|caixinhas?|reservas?|porquinhos?) /.test(t)) return { tipo: 'fgc', estimada: true };
+    return { tipo: null, estimada: true };
+  }
+  function notaSeguranca(g, noBanco) {
+    const conf = g.estimada ? ' (pelo nome; confira no banco)' : '';
+    if (g.tipo === 'tesouro') return { n: 10, texto: 'Garantia do Tesouro Nacional.' };
+    if (g.tipo === 'fgc') {
+      const cob = noBanco > 250000 ? 250000 / noBanco : 1;
+      return { n: Math.round(2 + 6 * cob), texto: 'FGC cobre até R$ 250 mil por CPF nesta instituição' + (cob < 1 ? ': você passou do limite' : '') + conf + '.' };
+    }
+    if (g.tipo === 'conta') return { n: 7, texto: 'Saldo em conta de pagamento: sem FGC, mas por lei o dinheiro fica separado do da empresa' + conf + '.' };
+    if (g.tipo === 'sem') return { n: 3, texto: 'Sem FGC e sem garantia do governo: depende só de quem emitiu' + conf + '.' };
+    return { n: 5, texto: 'Garantia não informada: confira no banco e anote em Editar.' };
+  }
+  function notaLiquidez(tipo, d) {
+    if (tipo === 'diaria') return { n: 10, texto: 'Sai a qualquer hora, sem perder o rendimento.' };
+    if (tipo === 'mercado') return { n: 6, texto: 'Vende em qualquer dia útil, mas pelo preço do dia: antes do vencimento pode ganhar ou perder.' };
+    if (tipo === 'carencia') return { n: 7, texto: 'Sai a qualquer hora depois da carência.' };
+    const n = d == null ? 5 : d <= 30 ? 8 : d <= 90 ? 7 : d <= 180 ? 6 : d <= 365 ? 5 : d <= 730 ? 3 : 1;
+    return { n, texto: 'Só sai no vencimento' + (d > 0 ? ', daqui a ' + d + (d === 1 ? ' dia' : ' dias') : '') + '.' };
+  }
+  /* 90% do CDI ou menos = 0; o melhor com o mesmo resgate = 10 */
+  function notaRendimento(pct, melhor) {
+    const topo = Math.max(melhor ? melhor.pct : 100, pct, 100);
+    return { n: Math.round(Math.max(0, Math.min(10, (pct - 90) / (topo - 90) * 10))),
+      texto: 'Rende como ' + num(pct, 0) + '% do CDI num CDB' + (!melhor ? '' : melhor.pct > pct + 0.5 ? '. Melhor com o mesmo resgate: ' + melhor.nome + ', ' + num(melhor.pct, 0) + '%' : '. Nada rende mais com o mesmo resgate') + '.' };
+  }
+  /* x = { pct, classe, liquidez ('diaria' | 'mercado' | 'carencia' | 'vencimento'), dias, garantia (objeto de garantiaDe) } */
+  function notas(x, cands, valor, noBanco, pular) {
+    const melhor = melhorPara(cands, x.classe, valor || 1000, pular);
+    return { pct: x.pct, melhor, rend: notaRendimento(x.pct, melhor), seg: notaSeguranca(x.garantia, noBanco || 0), liq: notaLiquidez(x.liquidez, x.dias) };
+  }
+  /* notas de uma aplicação sua e se há coisa melhor para onde levar o dinheiro (já com o IR e o IOF de sair).
+     A troca é medida em 1 ano e só ganha cor se render pelo menos R$ 20 (ou 0,5% do valor) a mais */
+  function notasPosicao(p, est, hj, cands) {
+    const ctx = est.ctx, s = situacao(p, ctx, hj), ate = soma(hj, 365);
+    if (s.vencida && !s.campanha) return null;
+    const d = p.vencimento && !s.campanha ? dias(hj, p.vencimento) : null;
+    const classe = s.presa ? classeDias(d) : 'diaria';
+    let noBanco = 0;
+    for (const x of est.posicoes) if (mesmaMarca(x.banco, p.banco)) noBanco += situacao(x, ctx, hj).valor;
+    const r = notas({ pct: pctComparavel(s.aa, { isento: !!p.isento, fixo: p.irFixo || null }, ctx, classe), classe, liquidez: s.presa ? 'vencimento' : 'diaria', dias: d, garantia: garantiaDe(p) },
+      cands, s.valor, noBanco, c => c.oferta && ligada(p, c.oferta));
+    r.cor = null;
+    if (!s.presa && r.melhor && r.melhor.pct - r.pct >= 3 && s.valor >= 10) {
+      const sai = s.liquido == null ? s.valor : s.liquido;
+      const ficar = simular({
+        valor: s.valor, base: p.valorAplicado > 0 ? p.valorAplicado : s.valor, aplic: p.dataAplicacao || hj, regra: regraDe(p),
+        isento: p.isento, fixo: p.irFixo, venc: p.vencimento && !s.campanha ? p.vencimento : null, de: hj, ate }, ctx);
+      const mover = simular(Object.assign({ valor: sai, regra: r.melhor.regra, de: hj, ate }, r.melhor.ir), ctx);
+      r.ganho = mover.liquido - ficar.liquido; r.ate = ate;
+      if (r.ganho >= Math.max(20, s.valor * 0.005)) r.cor = r.melhor.pct - r.pct >= 10 ? 'vermelho' : 'amarelo';
+    }
+    if (!r.cor && r.rend.n >= 8) r.cor = 'verde';
+    return r;
+  }
+
   g.Calc = {
     dn, dt, dataValida, hoje, fixarHoje, soma, dias, uteis, ehUtil, proximoUtil, notaData,
     brl, brl0, num, pct, fix, dataBR, mesAno, mesLongo, semana, falta, lerNumero, lerTaxa,
     aliqIOF, aliqIR, proximaFaixa, impostos, letraIsenta, irOferta, LETRAS_ISENTAS_ATE, IR_LETRAS, contexto, cdiEm, anual, emCDI, textoTaxa, evoluir,
     situacao, taxaImplicita, conferirTaxa, resumo, simular, projetar, cdiMedio, vaga, ligada, vencOferta, ranquear, repartir, trocas,
-    norm, mesmaMarca, ehCampanha, regraDe, DEPOIS
+    norm, mesmaMarca, ehCampanha, regraDe, regraOferta, DEPOIS,
+    CUSTODIA, taxaTesouro, classeDias, pctComparavel, candMercado, candTesouro, candidatos, melhorPara, garantiaDe, GARANTIA, notas, notasPosicao
   };
 })(typeof self !== 'undefined' ? self : this);

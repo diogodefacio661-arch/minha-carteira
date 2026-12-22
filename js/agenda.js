@@ -131,12 +131,18 @@
         (p.taxaAcima != null ? ', que rendem só ' + C.textoTaxa(p.idx, p.taxaAcima) + ' (menos ' + C.brl(s.perdaTeto) + ' por ano).' : '.'), { a: 'abrir', v: p.id, t: 'Ver' });
     }
 
-    if (est.ofertas.length && r.total > 0) {
-      const ate = C.soma(hj, cfg.prazo || 90);
-      const t = C.trocas(est, ate, hj);
-      if (t.total >= 10) add('troca|' + Math.round(t.total / 10) + '|' + t.lista.length, 'info',
-        plural(t.lista.length, 'aplicação rende', 'aplicações rendem') + ' abaixo da melhor opção com vaga',
-        'Trocar ' + C.brl0(t.valor) + ' daria ' + C.brl(t.total) + ' a mais até ' + C.dataBR(ate) + ', já sem IR e IOF.', { a: 'comparar', v: 'trocar', t: 'Comparar' }, true);
+    /* tem coisa melhor no mercado ou nas suas taxas, com o mesmo resgate e já pagando o IR e o IOF de sair */
+    if (r.total > 0) {
+      const ate = C.soma(hj, 365), cands = C.candidatos(est, hj);
+      const ruins = est.posicoes.map(p => ({ p, nt: C.notasPosicao(p, est, hj, cands) })).filter(x => x.nt && (x.nt.cor === 'vermelho' || x.nt.cor === 'amarelo'))
+        .sort((a, b) => b.nt.ganho - a.nt.ganho);
+      if (ruins.length) {
+        const ganho = ruins.reduce((t, x) => t + x.nt.ganho, 0), x = ruins[0];
+        add('melhor|' + ruins.map(y => y.p.id).sort().join(','), ruins.some(y => y.nt.cor === 'vermelho') ? 'aviso' : 'info',
+          'Tem coisa melhor no mercado para ' + plural(ruins.length, 'aplicação', 'aplicações'),
+          'Trocar daria até ' + C.brl(ganho) + ' a mais até ' + C.dataBR(ate) + ', já sem IR e IOF. Maior diferença: ' + x.p.banco + ' ' + C.textoTaxa(x.p.idx, x.p.taxa) + ' → ' + x.nt.melhor.nome + '.',
+          { a: 'verMelhores', t: 'Ver na carteira' }, true);
+      }
     }
 
     const ir = est.posicoes.map(p => ({ p, s: C.situacao(p, est.ctx, hj) }))

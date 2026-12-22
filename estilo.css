@@ -148,10 +148,36 @@ button.linha:active { background: var(--sup2); }
 .ret-mes { font-size: 15px; font-weight: 650; padding: 18px 0 2px; }
 .ret-mes:first-letter { text-transform: uppercase; }
 .barras { display: grid; gap: 2px; margin-top: 10px; }
-.barras a { display: grid; grid-template-columns: 52px minmax(0, 1fr) 82px; align-items: center; gap: 10px; min-height: 30px; text-decoration: none; font-size: 14.5px; }
+.barras a, .barras .tot { display: grid; grid-template-columns: 52px minmax(0, 1fr) 104px; align-items: center; gap: 10px; min-height: 34px; text-decoration: none; font-size: 14.5px; }
+.barras span:last-child { display: grid; line-height: 1.15; }
+.barras span:last-child small { color: var(--tinta2); font-size: 12.5px; }
+.barras .tot { border-top: 1px solid var(--linha); margin-top: 6px; padding-top: 8px; }
+.barras .tot span:first-child { color: var(--tinta); font-weight: 650; }
+.barras .tot span:nth-child(2) { color: var(--tinta2); font-size: 13.5px; }
+.carteira-toda { margin-top: 10px; }
+
+/* notas de 0 a 10 e aviso de coisa melhor */
+.notas { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.linha > .notas { grid-column: 2 / -1; }
+.n { font-style: normal; font-size: 12.5px; font-weight: 620; line-height: 1.25; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.n.alto { background: color-mix(in srgb, var(--ok) 18%, var(--sup)); color: var(--ok-tinta); }
+.n.medio { background: color-mix(in srgb, var(--aviso) 24%, var(--sup)); color: var(--tinta); }
+.n.baixo { background: color-mix(in srgb, var(--critico) 16%, var(--sup)); color: var(--critico-tinta); }
+.tag.critico { background: color-mix(in srgb, var(--critico) 14%, var(--sup)); }
+.linhas > li[class^="cor-"] { position: relative; }
+.linhas > li[class^="cor-"]::before { content: ""; position: absolute; left: -16px; top: 10px; bottom: 10px; width: 4px; border-radius: 0 4px 4px 0; }
+.linhas > li.cor-vermelho::before { background: var(--critico); }
+.linhas > li.cor-amarelo::before { background: var(--aviso); }
+.linhas > li.cor-verde::before { background: var(--ok); }
+.tag.bom { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--sup)); } .tag.bom .ico { color: var(--ok); }
+.caixa-melhor { grid-column: 1 / -1; display: grid; gap: 6px; border-radius: 14px; padding: 12px 14px; border: 2px solid var(--aviso); background: color-mix(in srgb, var(--aviso) 10%, var(--sup)); }
+.caixa-melhor.vermelho { border-color: var(--critico); background: color-mix(in srgb, var(--critico) 8%, var(--sup)); }
+.bloco-notas h3, h3.sub { font-size: 15.5px; font-weight: 650; margin: 14px 0 2px; }
+.cartao > .notas { margin: 2px 0 8px; }
 .barras span:first-child { color: var(--tinta2); }
 .barras i { display: block; height: 14px; min-width: 3px; background: var(--marca); border-radius: 0 4px 4px 0; }
 .barras span:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.barras .tot span:last-child, .barras a span:last-child { justify-items: end; }
 
 /* ---------- filtros ---------- */
 .seg { display: flex; gap: 4px; padding: 4px; background: var(--linha); border-radius: 14px; overflow-x: auto; scrollbar-width: none; }

@@ -76,6 +76,7 @@
   const txt = (v, max) => String(v == null ? '' : v).trim().slice(0, max || 120);
   const numOuNada = v => { const n = typeof v === 'string' ? C.lerNumero(v) : v; return typeof n === 'number' && isFinite(n) ? n : null; };
   const dataOuNada = v => C.dataValida(v) ? v : null;
+  const GARANTIAS = ['tesouro', 'fgc', 'conta', 'sem'];      // vazio = descobrir pelo nome
 
   function limparPosicao(p) {
     const idx = ['CDI', 'PRE', 'IPCA'].includes(p.idx) ? p.idx : 'CDI';
@@ -87,7 +88,7 @@
       liquidez: p.liquidez === 'vencimento' ? 'vencimento' : 'diaria',
       teto: numOuNada(p.teto), taxaAcima: numOuNada(p.taxaAcima), taxaDepois: numOuNada(p.taxaDepois),
       isento: !!p.isento, irFixo: !p.isento && numOuNada(p.irFixo) > 0 && numOuNada(p.irFixo) < 30 ? numOuNada(p.irFixo) : null,
-      ofertaId: txt(p.ofertaId, 40) || null, obs: txt(p.obs, 400)
+      garantia: GARANTIAS.includes(p.garantia) ? p.garantia : '', ofertaId: txt(p.ofertaId, 40) || null, obs: txt(p.obs, 400)
     };
     if (p.conferencia && numOuNada(p.conferencia.valorDe) && dataOuNada(p.conferencia.de)) o.conferencia = { valorDe: p.conferencia.valorDe, de: p.conferencia.de };
     if (p.base && numOuNada(p.base.valor) > 0 && dataOuNada(p.base.data)) o.base = { valor: numOuNada(p.base.valor), data: p.base.data };
@@ -104,6 +105,7 @@
       /* letra = LCI, LCA, CRI, CRA ou LIG: o IR depende da data da aplicação. Antes de existir o campo,
          "não paga IR" só servia para LCI e LCA: vira letra */
       letra: p.letra == null ? !!p.isento : !!p.letra, isento: p.letra == null ? false : !p.letra && !!p.isento,
+      garantia: GARANTIAS.includes(p.garantia) ? p.garantia : '',
       disponivel: p.disponivel !== false, obs: txt(p.obs, 400), verificadaEm: dataOuNada(p.verificadaEm)
     };
     return o.banco && o.produto && o.taxa != null ? o : null;
