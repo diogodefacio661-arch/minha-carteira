@@ -2,7 +2,7 @@
    Não precisa mudar versão a cada ajuste: a cada abertura ele confere os arquivos e troca os que mudaram. */
 importScripts('js/calculo.js', 'js/dados.js', 'js/agenda.js');
 
-const CACHE = 'carteira-1';
+const CACHE = 'carteira-2';
 const ARQUIVOS = [
   './', 'estilo.css', 'manifest.webmanifest', 'js/calculo.js', 'js/dados.js', 'js/agenda.js', 'js/app.js',
   'icones/icone-180.png', 'icones/icone-192.png', 'icones/icone-512.png', 'icones/icone-mascara-512.png'
@@ -87,8 +87,9 @@ function iguais(a, b) {
 /* ---------- avisos com o app fechado (Chrome no Android, app instalado) ---------- */
 self.addEventListener('periodicsync', e => { if (e.tag === 'vencimentos') e.waitUntil(avisar()); });
 async function avisar() {
+  if (!(await Dados.tudo()).cfg.avisar) return;
+  try { await Dados.atualizarTaxas(); } catch (err) { /* sem rede: avisa com o que já tem */ }   // pega a mudança da Selic
   const est = await Dados.tudo();
-  if (!est.cfg.avisar) return;
   const hj = Calc.hoje(), av = Object.assign({}, est.cfg.avisados);
   const lista = Agenda.notificacoes(est, hj);
   for (const n of lista.slice(0, 5)) {

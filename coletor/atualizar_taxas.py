@@ -3,7 +3,9 @@
 
 Fontes (públicas, gratuitas, sem login):
   - Banco Central (SGS): CDI diário, meta Selic e IPCA em 12 meses.
+  - Banco Central (Focus): mediana do mercado para a Selic em cada reunião do Copom.
   - Open Finance Brasil, dados abertos: CDB, RDB, LCI e LCA publicados pelos bancos.
+  - Tesouro Transparente, dados abertos: taxas de compra do Tesouro Direto.
 
 Só usa a biblioteca padrão do Python. Nenhum dado pessoal entra nem sai daqui.
 Uso:  python atualizar_taxas.py [caminho/do/taxas.json]
@@ -23,6 +25,17 @@ import urllib.request
 DIRETORIO = "https://data.directory.openbankingbrasil.org.br/participants"
 FAMILIA = "opendata-investments_bank-fixed-incomes"
 SGS = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.%d/dados%s"
+FOCUS = ("https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoSelic"
+         "?$top=80&$orderby=Data%20desc&$format=json&$filter=baseCalculo%20eq%200&$select=Data,Reuniao,Mediana")
+TESOURO = ("https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3"
+           "/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv")
+# Dia da decisão (2º dia) de cada reunião do Copom. 2027: Comunicado BCB 45.452, de 23/06/2026.
+# Em junho de 2027 sai o calendário de 2028: acrescentar aqui. Sem ele, 2028 é estimado (mesma semana do ano).
+COPOM = {"R1/2027": "2027-01-27", "R2/2027": "2027-03-17", "R3/2027": "2027-04-28", "R4/2027": "2027-06-16",
+         "R5/2027": "2027-08-04", "R6/2027": "2027-09-22", "R7/2027": "2027-10-27", "R8/2027": "2027-12-08"}
+# Títulos do Tesouro Direto que entram na comparação (Renda+, Educa+ e IGP-M ficam de fora).
+TIPO_TD = {"Tesouro Selic": "SELIC", "Tesouro Prefixado": "PRE", "Tesouro Prefixado com Juros Semestrais": "PRE",
+           "Tesouro IPCA+": "IPCA", "Tesouro IPCA+ com Juros Semestrais": "IPCA"}
 CABECALHO = {"User-Agent": "Mozilla/5.0 (atualizador de taxas)", "Accept": "application/json"}
 TEMPO = 20                # segundos por consulta
 PAGINAS = 12              # no máximo, por banco
@@ -52,12 +65,13 @@ PRAZO = {"1_360": "ate1", "361_1080": "1a3", "1081+": "3mais"}
 FAIXA = {"CDI": (85.0, 250.0), "PRE": (6.0, 22.0), "IPCA": (3.0, 14.0)}
 
 
-def ler(url, tentativas=2):
+def ler(url, tentativas=2, texto=False, tempo=TEMPO):
     erro = None
     for _ in range(tentativas):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=TEMPO) as r:
-                return json.loads(r.read().decode("utf-8", "replace"))
+            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=tempo) as r:
+                bruto = r.read()
+                return bruto.decode("latin-1") if texto else json.loads(bruto.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             erro = e
             if e.code in (401, 403, 404):
@@ -106,6 +120,64 @@ def indices(hoje):
     except Exception as e:
         print("  aviso: IPCA não veio (%s)" % e)
     return saida
+
+
+def copom(hoje):
+    """Próximas reuniões do Copom com a mediana do Focus para a Selic. Sem Focus, só as datas."""
+    focus, em = {}, None
+    try:
+        v = ler(FOCUS).get("value") or []
+        em = v[0]["Data"] if v else None
+        focus = {x["Reuniao"]: float(x["Mediana"]) for x in v if x["Data"] == em and x.get("Mediana")}
+    except Exception as e:
+        print("  aviso: Focus não veio (%s)" % e)
+    datas = dict(COPOM)
+    for r in focus:                       # reunião sem data oficial: mesma semana do ano anterior
+        if r not in datas:
+            n, ano = r[1:].split("/")
+            antes = COPOM.get("R%s/%d" % (n, int(ano) - 1))
+            if antes:
+                datas[r] = (dt.date.fromisoformat(antes) + dt.timedelta(days=364)).isoformat()
+    lista = []
+    for r, d in datas.items():
+        if d < hoje.isoformat():
+            continue
+        x = {"reuniao": r, "data": d}
+        if r in focus:
+            x["selic"] = focus[r]
+        if r not in COPOM:
+            x["estimada"] = 1
+        lista.append(x)
+    lista.sort(key=lambda x: x["data"])
+    return {"focusEm": em, "reunioes": lista}
+
+
+def tesouro(hoje):
+    """Taxas de compra do Tesouro Direto no último dia publicado."""
+    linhas = [l.split(";") for l in ler(TESOURO, texto=True, tempo=90).splitlines()[1:]]
+    linhas = [l for l in linhas if len(l) >= 6 and l[0].strip() in TIPO_TD]
+    if not linhas:
+        raise RuntimeError("arquivo sem títulos")
+    data = max(data_br(l[2].strip()) for l in linhas)
+    corte = (dt.date.fromisoformat(data) + dt.timedelta(days=365)).isoformat()
+    titulos = []
+    for l in linhas:
+        if data_br(l[2].strip()) != data:
+            continue
+        venc = data_br(l[1].strip())
+        taxa, pu = numero(l[3].replace(",", ".")), numero(l[5].replace(",", "."))
+        if venc < corte or taxa is None or not pu:   # perto do vencimento costuma estar só para resgate
+            continue
+        nome = l[0].strip()
+        t = {"nome": nome + " " + venc[:4], "idx": TIPO_TD[nome], "venc": venc, "taxa": taxa, "pu": pu}
+        if "Juros Semestrais" in nome:
+            t["juros"] = 1
+        titulos.append(t)
+    ordem = {"SELIC": 0, "PRE": 1, "IPCA": 2}
+    titulos.sort(key=lambda t: (ordem[t["idx"]], "juros" in t, t["venc"]))
+    if not titulos:
+        raise RuntimeError("nenhum título à venda")
+    return {"data": data, "titulos": titulos}
 
 
 def enderecos():
@@ -267,6 +339,21 @@ def main():
         if not ind:
             sys.exit("Sem CDI: nada foi gravado.")
 
+    try:
+        cop = copom(hoje)
+        prox = [r for r in cop["reunioes"] if "selic" in r][:1]
+        print("Copom: %d reuniões à frente; Focus de %s%s" % (len(cop["reunioes"]), cop["focusEm"],
+              ", próxima %s → %s%%" % (prox[0]["data"], prox[0]["selic"]) if prox else ""))
+    except Exception as e:
+        cop = antigo.get("copom")
+        print("Copom não montou (%s); mantido o que já havia." % e)
+    try:
+        td = tesouro(hoje)
+        print("Tesouro Direto: %d títulos de %s" % (len(td["titulos"]), td["data"]))
+    except Exception as e:
+        td = antigo.get("tesouro")
+        print("Tesouro Direto não respondeu (%s); mantido o que já havia." % e)
+
     novas, fontes = [], []
     try:
         ends = enderecos()
@@ -301,11 +388,11 @@ def main():
             unicas.append(o)
 
     fontes.sort(key=lambda f: (not f["ok"], f["banco"].lower()))
-    dados = {"versao": 1, "geradoEm": agora.isoformat(timespec="minutes"), "indices": ind, "fontes": fontes, "ofertas": unicas}
     tmp = saida + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write('{"versao":1,"geradoEm":%s,\n"indices":%s,\n"fontes":[\n%s\n],\n"ofertas":[\n%s\n]}\n' % (
-            json.dumps(dados["geradoEm"]), json.dumps(ind, ensure_ascii=False),
+        f.write('{"versao":1,"geradoEm":%s,\n"indices":%s,\n"copom":%s,\n"tesouro":%s,\n"fontes":[\n%s\n],\n"ofertas":[\n%s\n]}\n' % (
+            json.dumps(agora.isoformat(timespec="minutes")), json.dumps(ind, ensure_ascii=False),
+            json.dumps(cop, ensure_ascii=False), json.dumps(td, ensure_ascii=False),
             ",\n".join(json.dumps(x, ensure_ascii=False) for x in fontes),
             ",\n".join(json.dumps(x, ensure_ascii=False) for x in unicas)))
     with open(tmp, encoding="utf-8") as f:

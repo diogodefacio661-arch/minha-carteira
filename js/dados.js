@@ -43,18 +43,21 @@
 
   const PADRAO = {
     diasAviso: 15, ordem: 'taxa', oculto: false, prazo: 90, ultimoBackup: null, dispensados: {},
-    vistas: null, cores: {}, icsValores: true, icsAntes: true, avisar: false, avisados: {}
+    vistas: null, cores: {}, icsValores: true, icsAntes: true, icsCopom: true, avisar: false, avisados: {},
+    cenario: 'focus', verLiquido: false
   };
   /* último recurso, só se não houver rede nem taxas.json: valores de 09/12/2026 */
   const INDICES = { cdiDia: 0.050788, cdiAno: 13.65, cdiMudancas: [['2026-09-17', 0.050788]], cdiAte: '2026-12-09', selic: 13.75, ipca12: 4.63 };
 
   async function tudo() {
-    const [posicoes, ofertas, lembretes, cfg, ind, mercado] = await Promise.all([
-      todos('posicoes'), todos('ofertas'), todos('lembretes'), kv('cfg'), kv('indices'), kv('mercado')]);
-    const indices = ind || INDICES;
+    const [posicoes, ofertas, lembretes, cfg, ind, mercado, cdiMudou] = await Promise.all([
+      todos('posicoes'), todos('ofertas'), todos('lembretes'), kv('cfg'), kv('indices'), kv('mercado'), kv('cdiMudou')]);
+    const indices = ind || INDICES, config = Object.assign({}, PADRAO, cfg);
+    const merc = Object.assign({ geradoEm: null, fontes: [], ofertas: [], tesouro: null, copom: null }, mercado);
     return {
-      posicoes, ofertas, lembretes, cfg: Object.assign({}, PADRAO, cfg), ind: indices, ctx: C.contexto(indices),
-      mercado: mercado || { geradoEm: null, fontes: [], ofertas: [] }
+      posicoes, ofertas: ofertas.map(o => limparOferta(o) || o), lembretes, cfg: config, ind: indices, mercado: merc, cdiMudou: cdiMudou || null,
+      ctx: C.contexto(indices, merc.copom, config.cenario),          // projeções: CDI pelo Focus (ou parado)
+      ctxHoje: C.contexto(indices, null, 'atual')                    // o mesmo, com o CDI parado no de hoje
     };
   }
 
@@ -83,7 +86,8 @@
       vencimento: dataOuNada(p.vencimento), tipoVenc: p.tipoVenc === 'campanha' ? 'campanha' : 'vencimento',
       liquidez: p.liquidez === 'vencimento' ? 'vencimento' : 'diaria',
       teto: numOuNada(p.teto), taxaAcima: numOuNada(p.taxaAcima), taxaDepois: numOuNada(p.taxaDepois),
-      isento: !!p.isento, ofertaId: txt(p.ofertaId, 40) || null, obs: txt(p.obs, 400)
+      isento: !!p.isento, irFixo: !p.isento && numOuNada(p.irFixo) > 0 && numOuNada(p.irFixo) < 30 ? numOuNada(p.irFixo) : null,
+      ofertaId: txt(p.ofertaId, 40) || null, obs: txt(p.obs, 400)
     };
     if (p.conferencia && numOuNada(p.conferencia.valorDe) && dataOuNada(p.conferencia.de)) o.conferencia = { valorDe: p.conferencia.valorDe, de: p.conferencia.de };
     if (p.base && numOuNada(p.base.valor) > 0 && dataOuNada(p.base.data)) o.base = { valor: numOuNada(p.base.valor), data: p.base.data };
@@ -96,7 +100,10 @@
       idx: ['CDI', 'PRE', 'IPCA'].includes(p.idx) ? p.idx : 'CDI', taxa: numOuNada(p.taxa),
       teto: numOuNada(p.teto), minimo: numOuNada(p.minimo), prazoDias: numOuNada(p.prazoDias),
       fim: dataOuNada(p.fim), abreAte: dataOuNada(p.abreAte), taxaDepois: numOuNada(p.taxaDepois),
-      liquidez: p.liquidez === 'vencimento' ? 'vencimento' : 'diaria', isento: !!p.isento,
+      liquidez: p.liquidez === 'vencimento' ? 'vencimento' : 'diaria',
+      /* letra = LCI, LCA, CRI, CRA ou LIG: o IR depende da data da aplicação. Antes de existir o campo,
+         "não paga IR" só servia para LCI e LCA: vira letra */
+      letra: p.letra == null ? !!p.isento : !!p.letra, isento: p.letra == null ? false : !p.letra && !!p.isento,
       disponivel: p.disponivel !== false, obs: txt(p.obs, 400), verificadaEm: dataOuNada(p.verificadaEm)
     };
     return o.banco && o.produto && o.taxa != null ? o : null;
@@ -191,11 +198,15 @@
       const base = Object.assign({}, INDICES, doArquivo, antes);
       for (const k of ['selic', 'ipca12']) if (ind[k] == null) ind[k] = base[k];
       ind.lidoEm = new Date().toISOString();
-      if (antes && antes.cdiAno && Math.abs(antes.cdiAno - ind.cdiAno) >= 0.01) res.cdiMudou = { de: antes.cdiAno, para: ind.cdiAno };
+      if (antes && antes.cdiAno && Math.abs(antes.cdiAno - ind.cdiAno) >= 0.01) {
+        res.cdiMudou = { em: C.hoje(), de: antes.cdiAno, para: ind.cdiAno, selicDe: antes.selic, selicPara: ind.selic };
+        await guardar('cdiMudou', res.cdiMudou);
+      }
       await guardar('indices', ind);
     }
     if (tx.status === 'fulfilled' && Array.isArray(tx.value && tx.value.ofertas) && tx.value.ofertas.length) {
-      await guardar('mercado', { geradoEm: tx.value.geradoEm, fontes: tx.value.fontes || [], ofertas: tx.value.ofertas });
+      const v = tx.value, velho = (await kv('mercado')) || {};
+      await guardar('mercado', { geradoEm: v.geradoEm, fontes: v.fontes || [], ofertas: v.ofertas, tesouro: v.tesouro || velho.tesouro || null, copom: v.copom || velho.copom || null });
       res.mercado = true;
     }
     await guardar('ultimaBusca', { em: Date.now(), ok: res.bancoCentral });

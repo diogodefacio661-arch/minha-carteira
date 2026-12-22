@@ -204,6 +204,8 @@ dialog[open] { animation: subir .2s ease-out; }
 .fatos dt { color: var(--tinta2); font-size: 15px; }
 .fatos dd { text-align: right; overflow-wrap: anywhere; }
 .fatos dd small { display: block; color: var(--tinta2); }
+.fatos dt small { display: block; font-size: 13.5px; }
+.cartao > .fatos { margin-top: 8px; }
 
 /* ---------- recado ---------- */
 #recado { position: fixed; inset: auto 12px calc(84px + env(safe-area-inset-bottom)); z-index: 30; display: none; width: auto; max-width: 520px; margin: 0 auto; border: 0; overflow: visible; }

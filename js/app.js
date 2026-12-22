@@ -101,9 +101,15 @@
       return `<li><button type="button" class="linha ${cls}" data-a="lembrete" data-v="${esc(e.lembrete.id)}">${dia}
         <span class="meio"><b>${esc(e.texto)}</b><small>lembrete · ${C.falta(e.dias)}</small></span><span class="fim">${ico('lembrete')}</span></button></li>`;
     }
+    if (e.tipo === 'copom') {
+      return `<li><button type="button" class="linha" data-a="copom">${dia}
+        <span class="meio"><b>${esc(e.texto)}</b><small>Selic hoje ${C.pct(E.ind.selic)}${A.esperado(E, e) ? ' · ' + A.esperado(E, e) : ''}</small></span><span class="fim">${ico('info')}</span></button></li>`;
+    }
+    /* valores do dia do vencimento: bruto e líquido (sem IR e IOF), um em destaque conforme a escolha */
+    const liq = E.cfg.verLiquido, quase = e.estimado ? '≈ ' : '';
     return `<li><button type="button" class="linha ${cls}" data-a="evento" data-v="${esc(e.itens.map(x => x.p.id).join(','))}">${dia}
       <span class="meio"><b>${esc(e.banco)}</b><small>${esc(e.produto)} · ${esc(e.taxa)}${e.tipo === 'campanha' ? ' · fim da campanha' : ''}</small>${nota ? `<small>${esc(nota)}</small>` : ''}</span>
-      <span class="fim"><b>${brl(e.valor)}</b><small>${C.semana(d)}, ${C.falta(e.dias)}</small></span></button></li>`;
+      <span class="fim"><b>${liq ? quase + brl(e.liquido) : brl(e.bruto)}</b><small>${liq ? 'bruto ' + brl(e.bruto) : 'líq. ' + quase + brl(e.liquido)}</small><small>${C.semana(d)}, ${C.falta(e.dias)}</small></span></button></li>`;
   }
   function listaAlertas(lista) {
     return `<ul class="als">${lista.map(a => `<li class="al ${a.nivel}"><span class="al-ico">${ico(NIVEL_ICO[a.nivel])}</span><div>
@@ -145,8 +151,10 @@
       ${mostra.length ? listaAlertas(mostra) : ''}
       ${mostra.length < graves.length ? `<button type="button" class="lk" data-a="todosAvisos">Mostrar mais ${graves.length - mostra.length}</button>` : ''}
     </section>
+    ${cartaoFuturo(r)}
     <section class="cartao">
       <h2>Onde está o dinheiro</h2>
+      <p class="dica">${divisao()}</p>
       <div class="faixa" role="img" aria-label="${esc(bancos.map(b => b.banco + ' ' + Math.round(b.fatia * 100) + '%').join(', '))}">${bancos.map(b => `<i class="c${cor(b.banco)}" style="flex:${Math.max(b.fatia, 0.004)}" title="${esc(b.banco)}: ${Math.round(b.fatia * 100)}%"></i>`).join('')}</div>
       <ul class="linhas">${bancos.map(b => `<li><button type="button" class="linha" data-a="verBanco" data-v="${esc(b.banco)}">${selo(b.banco)}
         <span class="meio"><b>${esc(b.banco)}</b><small>${C.num(b.fatia * 100, b.fatia < 0.01 ? 1 : 0)}% · ${C.pct(b.aa)} a.a.</small></span>
@@ -159,6 +167,37 @@
     </section>` : ''}
     ${infos.length ? `<section class="cartao"><h2>Vale saber</h2>${listaAlertas(infos)}</section>` : ''}
     </div>`;
+  }
+  /* quanto a carteira terá mais à frente, sem mexer em nada */
+  const HORIZONTES = [[91, 'Em 3 meses'], [182, 'Em 6 meses'], [365, 'Em 1 ano'], [730, 'Em 2 anos']];
+  function cenarioTexto(ate) {
+    const fut = E.ctx.futuro || [];
+    if (E.cfg.cenario === 'atual' || !fut.length) return 'CDI parado em ' + C.pct(E.ind.cdiAno) + '.';
+    const ali = fut.filter(x => x.data <= ate), sel = ali.length ? ali[ali.length - 1].selic : E.ind.selic;
+    return 'CDI pelo Focus do Banco Central: Selic de ' + C.pct(E.ind.selic) + ' hoje' + (sel !== E.ind.selic ? ' para ' + C.pct(sel) + ' em ' + C.mesAno(ate) : ', sem mudar até ' + C.mesAno(ate)) + '.';
+  }
+  function cartaoFuturo(r) {
+    const l = HORIZONTES.map(([n, rot]) => { const ate = C.soma(E.hj, n); return { rot, ate, f: C.projetar(E.posicoes, E.ctx, E.hj, ate) }; });
+    const ano = l[2], parado = C.projetar(E.posicoes, E.ctxHoje, E.hj, ano.ate);
+    const perde = parado.liquido - ano.f.liquido;
+    /* cada ponto a menos no CDI, em reais por ano, antes do IR */
+    const ponto = E.posicoes.reduce((s, p) => { const x = sit(p); return p.idx === 'CDI' && !(x.vencida && !x.campanha) ? s + x.valor * x.taxaHoje / 100 / 100 : s; }, 0);
+    return `<section class="cartao"><h2>Quanto vai ter</h2>
+      <p class="dica">Sem mexer em nada; o que vence fica a ${C.DEPOIS}% do CDI. ${cenarioTexto(ano.ate)} O “+” é o que rende a partir de hoje, já sem imposto.</p>
+      <dl class="fatos">${l.map(x => `<div><dt>${x.rot}<small>${C.dataBR(x.ate)}</small></dt><dd><b>${brl(x.f.liquido)}</b><small>líquido, +${brl(x.f.liquido - r.liquido)}</small><small>bruto ${brl(x.f.bruto)}</small></dd></div>`).join('')}</dl>
+      ${perde >= 1 ? `<p class="nota">Se a Selic ficasse em ${C.pct(E.ind.selic)}, em 1 ano seriam ${brl(perde)} a mais.</p>` : ''}
+      ${ponto >= 10 ? `<p class="dica">No CDI, cada 1 ponto a menos na Selic tira cerca de ${brl0(ponto)} por ano da carteira, antes do IR.</p>` : ''}
+    </section>`;
+  }
+  /* como o dinheiro está dividido: indexador e resgate (só fatos, sem recomendação) */
+  function divisao() {
+    const t = { CDI: 0, PRE: 0, IPCA: 0 };
+    let total = 0, presa = 0;
+    for (const p of E.posicoes) { const s = sit(p); t[p.idx] += s.valor; total += s.valor; if (s.presa) presa += s.valor; }
+    if (!total) return '';
+    const q = v => C.num(v / total * 100, 0) + '%';
+    return [t.CDI && q(t.CDI) + ' no CDI', t.PRE && q(t.PRE) + ' prefixado', t.IPCA && q(t.IPCA) + ' na inflação'].filter(Boolean).join(' · ') +
+      ' · ' + q(total - presa) + ' sai a qualquer hora' + (presa >= 1 ? ', ' + q(presa) + ' só no vencimento' : '');
   }
   function telaVazia() {
     return `<section class="vazio">
@@ -205,9 +244,9 @@
 
   /* ============ Agenda ============ */
   function telaAgenda() {
-    const evs = A.eventos(E, E.hj);
+    const evs = A.eventos(E, E.hj), liq = E.cfg.verLiquido;
     const meses = new Map();
-    for (const e of evs) if (e.valor > 0 && e.dias >= 0) meses.set(e.data.slice(0, 7), (meses.get(e.data.slice(0, 7)) || 0) + e.valor);
+    for (const e of evs) if (e.valor > 0 && e.dias >= 0) meses.set(e.data.slice(0, 7), (meses.get(e.data.slice(0, 7)) || 0) + (liq ? e.liquido : e.bruto));
     const max = Math.max(1, ...meses.values());
     const crit = A.dataCritica(evs, C.resumo(E.posicoes, E.ctx, E.hj).total, E.hj);
     let mes = '';
@@ -221,7 +260,9 @@
     return `
     <div class="cab estreita"><h2>Agenda</h2><button type="button" class="bt sec" data-a="novoLembrete">${ico('soma', 'p')}Lembrete</button></div>
     ${evs.length ? `<div class="bts estreita"><button type="button" class="bt" data-a="calendario">${ico('agenda', 'p')}Pôr no calendário do celular</button></div>` : ''}
+    ${meses.size ? `<div class="seg estreita" role="group" aria-label="Valores"><button type="button" data-a="verLiquido" data-v="" aria-pressed="${!liq}">Bruto</button><button type="button" data-a="verLiquido" data-v="1" aria-pressed="${liq}">Líquido</button></div>` : ''}
     ${meses.size ? `<section class="cartao estreita"><h2>Quanto vence em cada mês</h2>
+      <p class="dica">Valor no dia do vencimento, ${liq ? 'já sem IR e IOF' : 'antes do imposto'}. ${cenarioTexto(C.soma(E.hj, 365))}</p>
       ${crit ? `<p class="dica">${brl0(crit.valor)} mudam de regra entre ${A.textoDatas(crit.de, crit.ate)}: ${Math.round(crit.fatia * 100)}% da carteira.</p>` : ''}
       <div class="barras">${[...meses].map(([m, v]) => `<a href="#agenda" data-a="irMes" data-v="m-${m}"><span>${C.mesAno(m + '-01')}</span><span><i style="width:${Math.max(0.8, v / max * 100).toFixed(1)}%"></i></span><span>${brl0(v)}</span></a>`).join('')}</div></section>` : ''}
     ${semData.length ? `<section class="cartao estreita"><h2>Para decidir</h2><ul class="linhas">${semData.map(l => `<li><button type="button" class="linha" data-a="lembrete" data-v="${esc(l.id)}"><span class="al-ico">${ico('lembrete')}</span><span class="meio"><b>${esc(l.texto)}</b><small>sem data</small></span><span></span></button></li>`).join('')}</ul></section>` : ''}
@@ -280,28 +321,58 @@
       ${t.presas.length ? `<p class="nota">${brl(presas)} em ${plural(t.presas.length, 'aplicação que só sai', 'aplicações que só saem')} no vencimento ficaram fora da conta.</p>` : ''}
     </section>${RESSALVA}`;
   }
-  const FILTROS = [['diaria', 'Resgate diário'], ['ate1', 'Até 1 ano'], ['1a3', '1 a 3 anos'], ['3mais', 'Mais de 3 anos']];
+  const FILTROS = [['diaria', 'Resgate diário'], ['ate1', 'Até 1 ano'], ['1a3', '1 a 3 anos'], ['3mais', 'Mais de 3 anos'], ['tesouro', 'Tesouro Direto']];
+  const fichasMercado = () => `<div class="fichas estreita" role="group" aria-label="Prazo">${FILTROS.map(f => `<button type="button" class="ficha" data-a="filtroMercado" data-v="${f[0]}" aria-pressed="${E.filtroMercado === f[0]}">${f[1]}</button>`).join('')}</div>`;
+  const textoLetra = () => C.letraIsenta(E.hj) ? ' sem IR (aplicando até 31/12/2026)' : ' IR de 5%';
   function subMercado() {
+    if (E.filtroMercado === 'tesouro') return subTesouro();
     const m = E.mercado;
     let l = m.ofertas.filter(o => E.filtroMercado === 'diaria' ? o.resgate === 'diaria' : o.resgate !== 'diaria' && o.prazo === E.filtroMercado);
     const promo = l.filter(o => o.promo).length;
     if (!E.verPromo) l = l.filter(o => !o.promo);
     if (E.soMeus) l = l.filter(o => meuBanco(o.banco));
-    l = l.map(o => ({ o, aa: A.aaMercado(o, E.ctx) })).sort((a, b) => b.aa - a.aa);
+    l = l.map(o => ({ o, aa: A.aaMercado(o, E.ctx, E.hj) })).sort((a, b) => b.aa - a.aa);
     const ok = m.fontes.filter(f => f.ok && f.qtd).length;
     return `
-    <div class="fichas estreita" role="group" aria-label="Prazo">${FILTROS.map(f => `<button type="button" class="ficha" data-a="filtroMercado" data-v="${f[0]}" aria-pressed="${E.filtroMercado === f[0]}">${f[1]}</button>`).join('')}</div>
+    ${fichasMercado()}
     <section class="cartao estreita">
       <h2>O que os bancos estão pagando</h2>
       <p class="dica">${m.geradoEm ? `Dados oficiais do Open Finance, de ${plural(ok, 'banco', 'bancos')}, lidos em ${C.dataBR(m.geradoEm.slice(0, 10))}.` : 'Ainda sem dados do mercado: toque em atualizar, no alto.'} “Até” é a maior taxa praticada; pode depender de valor ou de ser cliente novo.</p>
       <div class="marcas"><label class="marca"><input type="checkbox" data-m="soMeus"${E.soMeus ? ' checked' : ''}> Só meus bancos</label>${promo ? `<label class="marca"><input type="checkbox" data-m="verPromo"${E.verPromo ? ' checked' : ''}> Mostrar taxas promocionais (${promo})</label>` : ''}</div>
       ${l.length ? `<ul class="linhas">${l.slice(0, E.quantos).map(({ o, aa }) => `<li><button type="button" class="linha" data-a="doMercado" data-v="${esc(o.id)}">${selo(o.banco)}
-        <span class="meio"><b>${esc(o.banco)} · ${o.min != null ? 'até ' : ''}${C.textoTaxa(o.idx, o.taxa)}</b><small>${o.tipo}${o.tipo[0] === 'L' ? ' sem IR' : ''}${o.emissor ? ' · ' + esc(o.emissor) : ''}${o.aplicMin ? ' · mín. ' + brl0(o.aplicMin) : ''}${o.resgate === 'carencia' ? ' · resgate após carência' : ''}${o.promo ? ' · promoção' : ''}</small></span>
+        <span class="meio"><b>${esc(o.banco)} · ${o.min != null ? 'até ' : ''}${C.textoTaxa(o.idx, o.taxa)}</b><small>${o.tipo}${o.tipo[0] === 'L' ? textoLetra() : ''}${o.emissor ? ' · ' + esc(o.emissor) : ''}${o.aplicMin ? ' · mín. ' + brl0(o.aplicMin) : ''}${o.resgate === 'carencia' ? ' · resgate após carência' : ''}${o.promo ? ' · promoção' : ''}</small></span>
         <span class="fim"><b>${C.num(C.emCDI(aa, E.ctx), 0)}%</b><small>do CDI</small></span></button></li>`).join('')}</ul>
         ${l.length > E.quantos ? `<button type="button" class="lk" data-a="maisMercado">Mostrar mais (${l.length - E.quantos})</button>` : ''}`
         : '<p class="dica">Nada neste filtro.</p>'}
     </section>
-    <p class="rodape estreita">À direita, tudo na mesma régua: % do CDI antes do imposto; LCI e LCA já ajustadas por não pagarem IR. Toque numa linha para guardar em Taxas. Não é recomendação de investimento.</p>`;
+    <p class="rodape estreita">À direita, tudo na mesma régua: % do CDI antes do imposto; LCI e LCA já ajustadas pelo IR menor (isentas se aplicadas até 31/12/2026, 5% de 2027 em diante, Lei 15.588/2026). Toque numa linha para guardar em Taxas. Não é recomendação de investimento.</p>`;
+  }
+
+  /* ============ Tesouro Direto ============ */
+  const CUSTODIA = 0.2;     // B3, % ao ano; no Tesouro Selic só sobre o que passa de R$ 10 mil
+  const textoTitulo = t => t.idx === 'SELIC' ? 'Selic ' + (t.taxa < 0 ? '− ' : '+ ') + C.num(Math.abs(t.taxa), 2) + '%' : C.textoTaxa(t.idx, t.taxa);
+  /* a taxa do título no formato das taxas do app, já sem a custódia */
+  function taxaTesouro(t) {
+    if (t.idx === 'SELIC') return { idx: 'CDI', taxa: Math.round(C.emCDI(((1 + E.ind.cdiAno / 100) * (1 + t.taxa / 100) - 1) * 100, E.ctxHoje) * 10) / 10 };
+    return { idx: t.idx, taxa: Math.round(((1 + t.taxa / 100) / (1 + CUSTODIA / 100) - 1) * 10000) / 100 };
+  }
+  function subTesouro() {
+    const td = E.mercado.tesouro;
+    const linha = t => {
+      const x = taxaTesouro(t), aa = C.anual(x.idx, x.taxa, E.ctxHoje);
+      /* prefixado e IPCA+: contra o CDI que o Focus espera até o vencimento */
+      const medio = t.idx === 'SELIC' ? null : C.cdiMedio(E.ctx, E.hj, t.venc);
+      const contra = medio ? (Math.pow(1 + aa / 100, 1 / 252) - 1) / (Math.pow(1 + medio / 100, 1 / 252) - 1) * 100 : null;
+      return `<li><button type="button" class="linha" data-a="doTesouro" data-v="${esc(t.nome)}">${selo('Tesouro Direto', true)}
+        <span class="meio"><b>${esc(t.nome)}</b><small>${textoTitulo(t)} · vence ${C.dataBR(t.venc)}${t.juros ? ' · paga juros a cada 6 meses' : ''}</small>${contra ? `<small>Se o CDI seguir ${E.cfg.cenario === 'atual' ? 'parado' : 'o Focus'} até lá: ${C.num(contra, 0)}% do CDI</small>` : ''}</span>
+        <span class="fim"><b>${C.num(C.emCDI(aa, E.ctxHoje), 0)}%</b><small>do CDI</small></span></button></li>`;
+    };
+    return `${fichasMercado()}
+    <section class="cartao estreita"><h2>Tesouro Direto</h2>
+      ${td && td.titulos && td.titulos.length ? `<p class="dica">Taxas de compra de ${C.dataBR(td.data)} (Tesouro Transparente), já sem a custódia da B3 (${C.fix(CUSTODIA, 2)}% ao ano; no Tesouro Selic, só sobre o que passa de R$ 10 mil). IR e IOF iguais aos do CDB; a garantia é do governo, não do FGC. No IPCA+, a conta supõe a inflação dos últimos 12 meses (${C.pct(E.ind.ipca12 == null ? 4.5 : E.ind.ipca12)}).</p>
+      <ul class="linhas">${td.titulos.map(linha).join('')}</ul>` : '<p class="dica">Ainda sem as taxas do Tesouro: toque em atualizar, no alto.</p>'}
+    </section>
+    <p class="rodape estreita">À direita, a mesma régua da lista dos bancos: % do CDI de hoje, antes do imposto. Prefixado e IPCA+ só garantem a taxa até o vencimento: vender antes sai pelo preço do dia, que pode dar ganho ou perda. Confira no site do Tesouro Direto se o título está à venda. Não é recomendação de investimento.</p>`;
   }
   function subOpcoes() {
     const l = ofertasOrdenadas();
@@ -329,15 +400,33 @@
     <section class="cartao estreita"><h2>Taxas</h2><ul class="ajustes">
       <li><dl class="fatos">
         <div><dt>CDI</dt><dd>${C.pct(E.ind.cdiAno)} ao ano<small>${C.fix(E.ind.cdiDia, 6)}% por dia útil, em ${C.dataBR(E.ind.cdiAte)}</small></dd></div>
-        <div><dt>Selic</dt><dd>${E.ind.selic ? C.pct(E.ind.selic) : '?'}</dd></div>
+        <div><dt>Selic</dt><dd>${E.ind.selic ? C.pct(E.ind.selic) : '?'}${proxCopom() ? `<small>Copom ${C.dataBR(proxCopom().data)}${A.esperado(E, proxCopom()) ? ': ' + A.esperado(E, proxCopom()) : ''}</small>` : ''}</dd></div>
         <div><dt>IPCA em 12 meses</dt><dd>${E.ind.ipca12 != null ? C.pct(E.ind.ipca12) : '?'}</dd></div>
         <div><dt>Lido em</dt><dd>${quando}<small>Banco Central</small></dd></div>
         <div><dt>Mercado</dt><dd>${m.ofertas.length ? plural(m.ofertas.length, 'taxa', 'taxas') : 'sem dados'}<small>${m.geradoEm ? 'Open Finance, ' + C.dataBR(m.geradoEm.slice(0, 10)) : ''}</small></dd></div></dl>
         ${fora.length ? `<details><summary>${plural(fora.length, 'banco não respondeu', 'bancos não responderam')}</summary><p class="dica">${esc(fora.map(f => f.banco).join(', '))}</p></details>` : ''}
-        <div class="bts"><button type="button" class="bt sec" data-a="atualizar">${ico('girar', 'p')}Atualizar agora</button></div></li></ul></section>
+        <div class="bts"><button type="button" class="bt sec" data-a="atualizar">${ico('girar', 'p')}Atualizar agora</button><button type="button" class="bt neutro" data-a="copom">Selic e Copom</button></div></li>
+      <li><div class="fila"><label for="cenario">Projeções e comparações<span class="dica" style="display:block">${E.cfg.cenario === 'atual' ? 'Supõem o CDI de hoje até o fim.' : 'O CDI segue a Selic esperada pelo mercado (Boletim Focus).'}</span></label>
+        <select id="cenario" data-m="cenario"><option value="focus"${E.cfg.cenario !== 'atual' ? ' selected' : ''}>Focus</option><option value="atual"${E.cfg.cenario === 'atual' ? ' selected' : ''}>CDI parado</option></select></div></li></ul></section>
     <section class="cartao estreita"><h2>Sobre</h2><ul class="ajustes">
-      <li><p class="dica">As contas usam o CDI de cada dia útil, o IR regressivo (22,5% a 15%) e o IOF dos primeiros 30 dias. O app só mostra e compara: quem move o dinheiro é você, no banco. Não é recomendação de investimento.</p></li>
+      <li><p class="dica">As contas usam o CDI de cada dia útil, o IR regressivo (22,5% a 15%), os 5% das LCI e LCA de 2027 em diante (Lei 15.588/2026) e o IOF dos primeiros 30 dias. Daqui para a frente, o CDI segue a Selic esperada pelo Focus, ou fica parado, se você escolher acima. O app só mostra e compara: quem move o dinheiro é você, no banco. Não é recomendação de investimento.</p></li>
       <li><div class="bts"><button type="button" class="bt perigo" data-a="apagarTudo">Apagar tudo deste aparelho</button></div></li></ul></section>`;
+  }
+
+  /* ============ Selic e Copom ============ */
+  const proxCopom = () => A.reunioes(E).find(r => r.data >= E.hj && !r.estimada);
+  function folhaCopom() {
+    const l = A.reunioes(E).filter(r => r.data >= E.hj), m = E.mercado.copom;
+    let antes = E.ind.selic;
+    const linhas = l.map(r => {
+      const d = r.selic > 0 && antes > 0 ? r.selic - antes : null;
+      if (r.selic > 0) antes = r.selic;
+      return `<div><dt>${C.dataBR(r.data)}${r.estimada ? '<small>data estimada</small>' : ''}</dt><dd>${r.selic > 0 ? C.pct(r.selic) : '—'}<small>${d == null ? '' : Math.abs(d) < 0.01 ? 'mantém' : (d < 0 ? 'corta ' : 'sobe ') + C.num(Math.abs(d), 2) + ' ponto'}</small></dd></div>`;
+    }).join('');
+    folha('Selic e Copom', `<p class="dica">A Selic está em <b>${C.pct(E.ind.selic)}</b> e o CDI em ${C.pct(E.ind.cdiAno)}. O Copom decide a Selic oito vezes por ano; o resultado sai à noite e o CDI muda no dia útil seguinte.</p>
+      ${l.length ? `<dl class="fatos">${linhas}</dl>` : '<p class="dica">Sem o calendário: toque em atualizar, com internet.</p>'}
+      <p class="nota">Selic esperada pelo mercado: mediana do Boletim Focus${m && m.focusEm ? ' de ' + C.dataBR(m.focusEm) : ''}. É previsão, não promessa. ${E.cfg.cenario === 'atual' ? 'As projeções do app estão usando o CDI de hoje, parado (troque em Mais).' : 'As projeções e comparações do app seguem esse caminho.'}</p>
+      <p class="dica">Quando a Selic mudar, o app avisa na tela inicial${E.cfg.avisar ? ' e por notificação' : '; ligue as notificações em Mais para saber com o app fechado'}. No calendário do celular, as reuniões entram pelo botão da Agenda.</p>`);
   }
 
   /* ============ Desenho e navegação ============ */
@@ -365,7 +454,6 @@
   const irPara = h => { if (location.hash === '#' + h) rota(); else location.hash = h; };
   async function recarregar() {
     Object.assign(E, await D.tudo());
-    E.cdiMudou = await D.kv('cdiMudou');
     desenhar(true);
   }
 
@@ -437,6 +525,9 @@
   const din = n => n == null || isNaN(n) ? '' : C.fix(n, 2);
   const tx = n => n == null || isNaN(n) ? '' : C.num(n, 3);
   const IDX = [['CDI', '% do CDI'], ['PRE', '% ao ano (prefixado)'], ['IPCA', 'IPCA + %']];
+  const IRS_POSICAO = [['tabela', 'Tabela de 22,5% a 15% (CDB, Tesouro, conta)'], ['isento', 'Isento (LCI e LCA até 31/12/2026, poupança)'], ['fixo', '5% (LCI e LCA de 2027 em diante)']];
+  const IRS_OFERTA = [['tabela', 'Tabela de 22,5% a 15% (CDB, Tesouro, conta)'], ['letra', 'LCI, LCA, CRI ou CRA: isenta até 31/12/2026, 5% depois'], ['isento', 'Isento sempre (poupança)']];
+  const LETRA = /\b(LCI|LCA|CRI|CRA|LIG)\b/i;
   const BANCOS = ['99Pay', 'Banco do Brasil', 'Banco Neon', 'BMG', 'Bradesco', 'BTG Pactual', 'BV', 'C6 Bank', 'Caixa', 'Daycoval', 'Digio', 'Inter', 'Itaú', 'Mercado Pago', 'Nubank', 'PagBank', 'PAN', 'PicPay', 'RecargaPay', 'Rico', 'Santander', 'Sofisa', 'Tesouro Direto', 'Will Bank', 'XP'];
   const listaBancos = () => `<datalist id="bancos">${[...new Set(E.posicoes.map(p => p.banco).concat(E.ofertas.map(o => o.banco), BANCOS))].map(b => `<option value="${esc(b)}">`).join('')}</datalist>`;
 
@@ -475,8 +566,8 @@
     if (s.rendimento != null) {
       fato('Rendeu até hoje', brl(s.rendimento), 'antes do imposto');
       if (p.vencimento && !s.campanha && s.diasVenc > 0) {
-        const f = C.simular({ valor: s.valor, base: p.valorAplicado, aplic: p.dataAplicacao, isento: p.isento, regra: { idx: p.idx, taxa: p.taxa }, de: E.hj, ate: p.vencimento }, E.ctx);
-        fato('No vencimento', brl(f.liquido), 'já sem imposto, se o CDI ficar igual');
+        const f = C.simular({ valor: s.valor, base: p.valorAplicado, aplic: p.dataAplicacao, isento: p.isento, fixo: p.irFixo, regra: C.regraDe(p), de: E.hj, ate: p.vencimento }, E.ctx);
+        fato('No vencimento', brl(f.liquido), 'líquido; bruto ' + brl(f.bruto) + ' · ' + (E.cfg.cenario === 'atual' || !E.ctx.futuro.length ? 'se o CDI ficar igual' : 'com o CDI do Focus'));
       }
     }
     if (s.faixa && !s.vencida && !s.presa) fato('Próxima faixa de IR', C.num(s.faixa.para) + '% em ' + C.dataBR(s.faixa.data), C.falta(s.faixa.emDias) + (s.faixa.economia > 0.5 ? ' · economiza ' + brl(s.faixa.economia) : ''));
@@ -500,7 +591,7 @@
   /* ============ Aplicação: cadastrar e editar ============ */
   function formPosicao(p, o) {
     o = o || {};
-    const extra = p.dataAplicacao || p.valorAplicado || p.teto || p.isento || p.obs;
+    const extra = p.dataAplicacao || p.valorAplicado || p.teto || p.isento || p.irFixo || p.obs;
     folha(o.titulo || (p.id ? 'Editar aplicação' : 'Nova aplicação'), `${o.aviso ? `<p class="nota">${o.aviso}</p>` : ''}
       <form class="form" data-f="posicao" data-id="${esc(p.id || '')}" data-oferta="${esc(p.ofertaId || '')}" data-origem="${esc(o.origem ? JSON.stringify(o.origem) : '')}" novalidate>${listaBancos()}
         ${campo('Banco', 'banco', p.banco, { lista: 'bancos', largo: 1, max: 40, foco: !p.id && !p.banco })}
@@ -519,7 +610,7 @@
           ${campo('Taxa acima do teto', 'taxaAcima', tx(p.taxaAcima), { num: 1 })}
           ${campo('Taxa depois da data', 'taxaDepois', tx(p.taxaDepois), { num: 1, dica: 'se a taxa é de campanha' })}
           ${campo('Emissor', 'emissor', p.emissor, { max: 60 })}
-          <label class="marca largo"><input type="checkbox" name="isento"${p.isento ? ' checked' : ''}> Não paga IR (LCI, LCA)</label>
+          ${seletor('Imposto de renda', 'ir', p.isento ? 'isento' : p.irFixo ? 'fixo' : 'tabela', IRS_POSICAO, 1)}
           <label class="campo largo"><span>Observação</span><textarea name="obs" rows="2" maxlength="400">${esc(p.obs || '')}</textarea></label>
         </div></details>
         <div class="bts largo"><button class="bt">Salvar</button></div>
@@ -535,6 +626,8 @@
     if (d.tipoVenc !== 'nao' && !C.dataValida(d.vencimento)) return erroForm(f, 'Falta a data do prazo.');
     if (d.tipoVenc === 'nao' && d.liquidez === 'vencimento') return erroForm(f, 'Se só resgata no vencimento, informe a data.');
     if (C.dataValida(d.dataAplicacao) && d.dataAplicacao > E.hj) return erroForm(f, 'A data da aplicação está no futuro.');
+    if (d.ir === 'isento' && C.dataValida(d.dataAplicacao) && !C.letraIsenta(d.dataAplicacao) && LETRA.test(d.produto))
+      return erroForm(f, 'LCI, LCA, CRI e CRA aplicadas a partir de 01/01/2027 pagam 5% de IR (Lei 15.588/2026). Escolha “5%” em Imposto de renda.');
     let dataSaldo = C.dataValida(d.dataSaldo) && d.dataSaldo <= E.hj ? d.dataSaldo : E.hj;
     const mudouValor = velha && Math.abs(v - velha.valor) > 0.004;
     if (mudouValor && dataSaldo === velha.dataSaldo) dataSaldo = E.hj;
@@ -542,7 +635,7 @@
       id: f.dataset.id, banco: d.banco, emissor: d.emissor, produto: d.produto, idx: d.idx, taxa: t, valor: Math.round(v * 100) / 100, dataSaldo,
       valorAplicado: C.lerNumero(d.valorAplicado), dataAplicacao: d.dataAplicacao, vencimento: d.tipoVenc === 'nao' ? null : d.vencimento, tipoVenc: d.tipoVenc,
       liquidez: d.liquidez, teto: C.lerNumero(d.teto), taxaAcima: d.teto ? C.lerTaxa(d.taxaAcima) : null, taxaDepois: C.lerTaxa(d.taxaDepois),
-      isento: d.isento === 'on', ofertaId: f.dataset.oferta, obs: d.obs
+      isento: d.ir === 'isento', irFixo: d.ir === 'fixo' ? C.IR_LETRAS : null, ofertaId: f.dataset.oferta, obs: d.obs
     });
     if (velha && velha.conferencia && !mudouValor && t === velha.taxa) nova.conferencia = velha.conferencia;
     if (velha && velha.ignorarTaxa && t === velha.taxa) nova.ignorarTaxa = true;
@@ -677,9 +770,9 @@
   }
   /* rascunho de aplicação a partir de uma taxa cadastrada */
   function daOferta(o, valor) {
-    const venc = C.vencOferta(o, E.hj);
+    const venc = C.vencOferta(o, E.hj), ir = C.irOferta(o, E.hj);
     return {
-      banco: o.banco, produto: o.produto, idx: o.idx, taxa: o.taxa, valor, dataSaldo: E.hj, ofertaId: o.id, teto: o.teto, isento: o.isento,
+      banco: o.banco, produto: o.produto, idx: o.idx, taxa: o.taxa, valor, dataSaldo: E.hj, ofertaId: o.id, teto: o.teto, isento: ir.isento, irFixo: ir.fixo,
       dataAplicacao: E.hj, valorAplicado: valor, liquidez: o.liquidez, vencimento: venc || o.fim || null, tipoVenc: venc ? 'vencimento' : o.fim ? 'campanha' : 'nao', taxaDepois: o.taxaDepois
     };
   }
@@ -727,7 +820,7 @@
       ${campo('Mínimo (R$)', 'minimo', din(o.minimo), { num: 1 })}
       ${campo('A taxa vale até', 'fim', o.fim, { tipo: 'date', dica: 'fim da campanha' })}
       ${campo('Dá para aplicar até', 'abreAte', o.abreAte, { tipo: 'date' })}
-      <label class="marca largo"><input type="checkbox" name="isento"${o.isento ? ' checked' : ''}> Não paga IR (LCI, LCA)</label>
+      ${seletor('Imposto de renda', 'ir', o.letra ? 'letra' : o.isento ? 'isento' : 'tabela', IRS_OFERTA, 1)}
       <label class="marca largo"><input type="checkbox" name="disponivel"${o.disponivel === false ? '' : ' checked'}> Posso usar hoje (entra nas contas)</label>
       <label class="campo largo"><span>Observação</span><textarea name="obs" rows="2" maxlength="400">${esc(o.obs || '')}</textarea></label>
       <p class="dica largo">${o.verificadaEm ? 'Conferida em ' + C.dataBR(o.verificadaEm) + '. ' : ''}Ao salvar, vale como conferida hoje.</p>
@@ -738,7 +831,7 @@
     if (!d.banco.trim() || !d.produto.trim()) return erroForm(f, 'Preencha banco e produto.');
     if (!(t > 0 && t < 1000)) return erroForm(f, 'Confira a taxa.');
     const prazo = Math.round(C.lerNumero(d.prazoDias));
-    const o = D.limparOferta({ id: f.dataset.id, banco: d.banco, produto: d.produto, idx: d.idx, taxa: t, teto: C.lerNumero(d.teto), minimo: C.lerNumero(d.minimo), prazoDias: prazo > 0 ? prazo : null, fim: d.fim, abreAte: d.abreAte, liquidez: d.liquidez, isento: d.isento === 'on', disponivel: d.disponivel === 'on', obs: d.obs, verificadaEm: E.hj });
+    const o = D.limparOferta({ id: f.dataset.id, banco: d.banco, produto: d.produto, idx: d.idx, taxa: t, teto: C.lerNumero(d.teto), minimo: C.lerNumero(d.minimo), prazoDias: prazo > 0 ? prazo : null, fim: d.fim, abreAte: d.abreAte, liquidez: d.liquidez, letra: d.ir === 'letra', isento: d.ir === 'isento', disponivel: d.disponivel === 'on', obs: d.obs, verificadaEm: E.hj });
     if (o.liquidez === 'vencimento' && !o.prazoDias) return erroForm(f, 'Se só resgata no vencimento, informe o prazo em dias.');
     await comDesfazer('Taxa salva.', () => D.salvar('ofertas', o));
   }
@@ -822,13 +915,14 @@
     folha('Pôr no calendário', `<p class="dica">Gera um arquivo com ${plural(n, 'data', 'datas')}. Abra-o no celular com o app Calendário (ou importe em calendar.google.com).</p>
       <form class="form" data-f="ics">
         <label class="marca largo"><input type="checkbox" name="antes"${E.cfg.icsAntes ? ' checked' : ''}> Avisar também ${E.cfg.diasAviso} dias antes</label>
-        <label class="marca largo"><input type="checkbox" name="valores"${E.cfg.icsValores ? ' checked' : ''}> Escrever os valores em reais</label>
+        <label class="marca largo"><input type="checkbox" name="valores"${E.cfg.icsValores ? ' checked' : ''}> Escrever os valores em reais (bruto e líquido no dia)</label>
+        <label class="marca largo"><input type="checkbox" name="copom"${E.cfg.icsCopom ? ' checked' : ''}> Incluir as reuniões do Copom (avisa às 19h, quando sai a Selic)</label>
         <p class="nota largo">Sem os valores, o calendário mostra só o banco e o produto. Desmarque se ele sincroniza com a nuvem e você prefere não expor.</p>
         <div class="bts largo"><button class="bt">Gerar arquivo</button></div></form>`, true);
   }
   async function salvarIcs(f) {
-    const op = { antes: f.antes.checked, valores: f.valores.checked };
-    await salvarCfg({ icsAntes: op.antes, icsValores: op.valores });
+    const op = { antes: f.antes.checked, valores: f.valores.checked, copom: f.copom.checked };
+    await salvarCfg({ icsAntes: op.antes, icsValores: op.valores, icsCopom: op.copom });
     const r = A.ics(E, E.hj, op);
     if (!r.qtd) return erroForm(f, 'Não há datas futuras.');
     baixar('vencimentos-' + E.hj + '.ics', r.texto, 'text/calendar');
@@ -844,8 +938,8 @@
     let r = null;
     try { r = await D.atualizarTaxas(); } catch (e) { /* tratado abaixo */ }
     E.buscando = false;
-    if (r && r.cdiMudou) await D.guardar('cdiMudou', Object.assign({ em: C.hoje() }, r.cdiMudou));
     await recarregar();
+    if (r && r.cdiMudou) notificarSePreciso();
     if (r && r.mercado && E.cfg.vistas == null) await salvarCfg({ vistas: E.mercado.ofertas.map(o => o.id) });
     if (pedido) recado(!r || (!r.bancoCentral && !r.mercado) ? 'Sem conexão: seguem as últimas taxas.' : r.bancoCentral ? 'Taxas atualizadas. CDI ' + C.pct(E.ind.cdiAno) + '.' : 'O Banco Central não respondeu; tente mais tarde.');
   }
@@ -914,7 +1008,18 @@
     comparar: v => irPara('comparar/' + v),
     filtroMercado: v => { E.filtroMercado = v; E.quantos = 12; desenhar(true); },
     maisMercado: () => { E.quantos += 20; desenhar(true); },
-    doMercado: v => { const o = E.mercado.ofertas.find(x => x.id === v); if (o) formOferta({ banco: o.banco, produto: o.tipo + (o.emissor ? ' ' + o.emissor : ''), idx: o.idx, taxa: o.taxa, minimo: o.aplicMin, liquidez: o.resgate === 'diaria' ? 'diaria' : 'vencimento', prazoDias: o.resgate === 'diaria' ? null : { ate1: 360, '1a3': 720, '3mais': 1440 }[o.prazo], isento: o.tipo[0] === 'L', obs: (o.min != null ? 'Taxa “até”. ' : '') + 'Vista no Open Finance em ' + C.dataBR(o.em || E.hj) + '. Confirmar taxa e prazo no banco.' }); },
+    doMercado: v => { const o = E.mercado.ofertas.find(x => x.id === v); if (o) formOferta({ banco: o.banco, produto: o.tipo + (o.emissor ? ' ' + o.emissor : ''), idx: o.idx, taxa: o.taxa, minimo: o.aplicMin, liquidez: o.resgate === 'diaria' ? 'diaria' : 'vencimento', prazoDias: o.resgate === 'diaria' ? null : { ate1: 360, '1a3': 720, '3mais': 1440 }[o.prazo], letra: o.tipo[0] === 'L', obs: (o.min != null ? 'Taxa “até”. ' : '') + 'Vista no Open Finance em ' + C.dataBR(o.em || E.hj) + '. Confirmar taxa e prazo no banco.' }); },
+    doTesouro: v => {
+      const t = ((E.mercado.tesouro || {}).titulos || []).find(x => x.nome === v);
+      if (!t) return;
+      const x = taxaTesouro(t), selic = t.idx === 'SELIC';
+      formOferta({ banco: 'Tesouro Direto', produto: t.nome, idx: x.idx, taxa: x.taxa, liquidez: selic ? 'diaria' : 'vencimento', prazoDias: selic ? null : C.dias(E.hj, t.venc),
+        obs: (selic ? textoTitulo(t) + ' ≈ ' + C.num(x.taxa, 1) + '% do CDI; custódia de ' + C.fix(CUSTODIA, 2) + '% ao ano só sobre o que passa de R$ 10 mil.'
+          : textoTitulo(t) + ' na compra; aqui já sem a custódia de ' + C.fix(CUSTODIA, 2) + '% ao ano. Vender antes de ' + C.dataBR(t.venc) + ' sai pelo preço do dia.') +
+          ' Taxa de ' + C.dataBR(E.mercado.tesouro.data) + ': confira no site do Tesouro Direto.' });
+    },
+    copom: () => folhaCopom(),
+    verLiquido: async v => { await salvarCfg({ verLiquido: !!v }); desenhar(true); },
     oferta: v => formOferta(E.ofertas.find(o => o.id === v)),
     novaOferta: () => formOferta({}),
     excluirOferta: v => comDesfazer('Taxa excluída.', () => D.apagar('ofertas', v)),
@@ -959,6 +1064,7 @@
     ordem: el => salvarCfg({ ordem: el.value }),
     prazo: el => salvarCfg({ prazo: +el.value }),
     diasAviso: el => salvarCfg({ diasAviso: +el.value }),
+    cenario: async el => { await salvarCfg({ cenario: el.value === 'atual' ? 'atual' : 'focus' }); Object.assign(E, await D.tudo()); },
     soMeus: el => { E.soMeus = el.checked; },
     verPromo: el => { E.verPromo = el.checked; }
   };
@@ -994,7 +1100,6 @@
       $('#tela').innerHTML = '<p class="carregando">O navegador não deixou guardar dados neste aparelho. Abra fora do modo anônimo.</p>';
       return;
     }
-    E.cdiMudou = await D.kv('cdiMudou');
     await verLocal();
     window.addEventListener('hashchange', rota);
     rota();

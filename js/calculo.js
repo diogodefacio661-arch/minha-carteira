@@ -91,18 +91,45 @@
   const aliqIOF = d => d >= 30 ? 0 : IOF[Math.max(1, d) - 1];
   const aliqIR = d => d <= 180 ? 22.5 : d <= 360 ? 20 : d <= 720 ? 17.5 : 15;
   const proximaFaixa = d => d <= 180 ? { dia: 181, aliq: 20 } : d <= 360 ? { dia: 361, aliq: 17.5 } : d <= 720 ? { dia: 721, aliq: 15 } : null;
-  function impostos(rendimento, d, isento) {
+  /* fixo: alíquota única, sem IOF (LCI e LCA de 2027 em diante) */
+  function impostos(rendimento, d, isento, fixo) {
     if (!(rendimento > 0) || isento) return { iof: 0, ir: 0, total: 0 };
+    if (fixo > 0) { const ir = rendimento * fixo / 100; return { iof: 0, ir, total: ir }; }
     const iof = rendimento * aliqIOF(d) / 100;
     const ir = (rendimento - iof) * aliqIR(d) / 100;
     return { iof, ir, total: iof + ir };
   }
+  /* Lei 15.588/2026 (arts. 36 e 38): LCI, LCA, CRI, CRA e LIG de pessoa física pagam 5% de IR na fonte;
+     as emitidas e pagas até 31/12/2026 seguem isentas até o vencimento */
+  const LETRAS_ISENTAS_ATE = '2026-12-31', IR_LETRAS = 5;
+  const letraIsenta = aplic => aplic <= LETRAS_ISENTAS_ATE;
+  /* imposto de uma taxa cadastrada, para dinheiro aplicado em 'aplic' */
+  const irOferta = (o, aplic) => o.letra ? (letraIsenta(aplic) ? { isento: true, fixo: null } : { isento: false, fixo: IR_LETRAS })
+    : { isento: !!o.isento, fixo: null };
 
   /* ============ Taxas ============ */
-  /* ind = { cdiDia: 0.050788 (% ao dia útil), cdiMudancas: [['AAAA-MM-DD', % ao dia], ...], ipca12, selic } */
-  function contexto(ind) {
+  /* ind = { cdiDia: 0.050788 (% ao dia útil), cdiMudancas: [['AAAA-MM-DD', % ao dia], ...], ipca12, selic }
+     copom = { reunioes: [{ data, selic (mediana do Focus) }] }: com ele, o CDI futuro segue o Focus;
+     sem ele (ou cenario 'atual'), fica parado no de hoje */
+  function contexto(ind, copom, cenario) {
     const mud = (ind.cdiMudancas || []).map(m => [dn(m[0]), m[1] / 100]).sort((a, b) => a[0] - b[0]);
-    return { cdi: ind.cdiDia / 100, mud, desde: mud.length ? mud[0][0] : Infinity, ipca: ind.ipca12 == null ? 4.5 : ind.ipca12, selic: ind.selic };
+    const ctx = { cdi: ind.cdiDia / 100, mud, desde: mud.length ? mud[0][0] : Infinity, ipca: ind.ipca12 == null ? 4.5 : ind.ipca12, selic: ind.selic, futuro: [] };
+    if (cenario === 'atual' || !copom || !Array.isArray(copom.reunioes) || !(ind.selic > 0) || !dataValida(ind.cdiAte)) return ctx;
+    const cdiAno = (Math.pow(1 + ind.cdiDia / 100, 252) - 1) * 100;
+    let dif = ind.selic - cdiAno;                          // o CDI anda uns 0,10 ponto abaixo da meta
+    if (!(dif > -0.3 && dif < 0.5)) dif = 0.1;
+    let ultimo = dn(ind.cdiAte), selic = ind.selic;
+    for (const r of copom.reunioes.slice().sort((a, b) => a.data < b.data ? -1 : 1)) {
+      if (!(r.selic > 0) || !dataValida(r.data)) continue;
+      let k = dn(r.data) + 1;                              // a meta nova vale do dia útil seguinte
+      while (!util(k)) k++;
+      if (k <= ultimo || Math.abs(r.selic - selic) < 0.001) continue;
+      const dia = Math.round((Math.pow(1 + (r.selic - dif) / 100, 1 / 252) - 1) * 1e8) / 1e8;   // 6 casas, como o Banco Central
+      mud.push([k, dia]);
+      ctx.futuro.push({ data: dt(k), selic: r.selic, de: selic });
+      ultimo = k; selic = r.selic;
+    }
+    return ctx;
   }
   function cdiEm(ctx, k) {
     for (let i = ctx.mud.length - 1; i >= 0; i--) if (ctx.mud[i][0] <= k) return ctx.mud[i][1];
@@ -174,15 +201,15 @@
       /* vencido: o imposto é o do dia do vencimento */
       const dImp = s.vencida && !s.campanha ? Math.max(0, dias(p.dataAplicacao, p.vencimento)) : d;
       s.diasAplic = d;
-      s.iofPct = p.isento ? 0 : aliqIOF(dImp);
-      s.irPct = p.isento ? 0 : aliqIR(dImp);
+      s.iofPct = p.isento || p.irFixo ? 0 : aliqIOF(dImp);
+      s.irPct = p.isento ? 0 : p.irFixo || aliqIR(dImp);
       s.iofAte = soma(p.dataAplicacao, 30);
       if (p.valorAplicado > 0) {
         s.rendimento = Math.max(0, s.valor - p.valorAplicado);
-        const im = impostos(s.rendimento, dImp, p.isento);
+        const im = impostos(s.rendimento, dImp, p.isento, p.irFixo);
         s.iof = im.iof; s.ir = im.ir; s.liquido = s.valor - im.total;
       }
-      const px = p.isento ? null : proximaFaixa(d);
+      const px = p.isento || p.irFixo ? null : proximaFaixa(d);
       if (px) {
         const quando = soma(p.dataAplicacao, px.dia);
         if (!temVenc || s.campanha || quando <= p.vencimento) {
@@ -197,7 +224,7 @@
     const custo = p.valorAplicado > 0 ? p.valorAplicado : p.base ? p.base.valor : p.valor;
     const desde = p.dataAplicacao || (p.base ? p.base.data : p.dataSaldo);
     const saida = s.vencida && !s.campanha ? p.vencimento : hj;
-    const sq = impostos(s.valor - custo, Math.max(0, dias(desde, saida)), p.isento);
+    const sq = impostos(s.valor - custo, Math.max(0, dias(desde, saida)), p.isento, p.irFixo);
     s.saque = { liquido: s.valor - sq.total, ir: sq.ir, iof: sq.iof, estimado: !p.isento && !(p.dataAplicacao && p.valorAplicado > 0) };
     return s;
   }
@@ -262,7 +289,8 @@
   const DEPOIS = 100;    // passado o prazo da aplicação, as contas supõem 100% do CDI
 
   /* quanto sobra, já sem imposto, em o.ate.
-     o = { valor, base (custo), aplic (data da aplicação), regra, isento, venc, de, ate } */
+     o = { valor, base (custo), aplic (data da aplicação), regra, isento, fixo (IR único), venc, de, ate }
+     bruto = valor no vencimento (ou em ate); fim = saldo em ate, antes do imposto de sacar */
   function simular(o, ctx) {
     const base = o.base == null ? o.valor : o.base;
     const aplic = o.aplic || o.de;
@@ -270,14 +298,41 @@
     const r = Object.assign({}, o.regra);
     if (r.fim && r.depois == null) r.depois = DEPOIS;
     const bruto = evoluir(o.valor, r, o.de, meio, ctx);
-    const im = impostos(bruto - base, dias(aplic, meio), o.isento);
-    let liquido = bruto - im.total, imposto = im.total;
+    const im = impostos(bruto - base, dias(aplic, meio), o.isento, o.fixo);
+    let liquido = bruto - im.total, imposto = im.total, fim = bruto;
     if (meio < o.ate) {
       const v2 = evoluir(liquido, { idx: 'CDI', taxa: DEPOIS }, meio, o.ate, ctx);
       const ir = Math.max(0, v2 - liquido) * aliqIR(dias(meio, o.ate)) / 100;
-      imposto += ir; liquido = v2 - ir;
+      imposto += ir; fim = v2; liquido = v2 - ir;
     }
-    return { bruto, liquido, imposto };
+    return { bruto, liquido, imposto, fim };
+  }
+
+  /* quanto a carteira terá em 'ate' sem mexer em nada: o que vence é pago, com o IR retido, e fica a DEPOIS% do CDI */
+  function projetar(posicoes, ctx, hj, ate) {
+    let bruto = 0, liquido = 0, preso = 0;
+    for (const p of posicoes) {
+      const s = situacao(p, ctx, hj);
+      if (!(s.valor >= 0.01)) continue;
+      const parada = s.vencida && !s.campanha;              // venceu e ainda não foi resolvida
+      const sim = parada
+        ? simular({ valor: s.saque.liquido, regra: { idx: 'CDI', taxa: DEPOIS }, de: hj, ate }, ctx)
+        : simular({
+          valor: s.valor, base: p.valorAplicado > 0 ? p.valorAplicado : p.base ? p.base.valor : p.valor,
+          aplic: p.dataAplicacao || (p.base ? p.base.data : p.dataSaldo), regra: regraDe(p), isento: p.isento, fixo: p.irFixo,
+          venc: p.vencimento && !s.campanha ? p.vencimento : null, de: hj, ate
+        }, ctx);
+      bruto += sim.fim; liquido += sim.liquido;
+      if (p.liquidez === 'vencimento' && p.vencimento > ate && !s.campanha) preso += sim.liquido;
+    }
+    return { bruto, liquido, preso };
+  }
+
+  /* CDI médio ao ano entre duas datas, no cenário do contexto */
+  function cdiMedio(ctx, de, ate) {
+    let f = 1, n = 0;
+    for (let k = dn(de), b = dn(ate); k < b; k++) if (util(k)) { f *= 1 + cdiEm(ctx, k); n++; }
+    return n ? (Math.pow(f, 252 / n) - 1) * 100 : anual('CDI', 100, ctx);
   }
 
   const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -308,7 +363,7 @@
       else if (cabe < 1) impede = 'teto já preenchido';
       else if (o.minimo && cabe < o.minimo) impede = 'mínimo de ' + brl(o.minimo);
       const v = cabe >= 1 ? cabe : valor;
-      const sim = simular({ valor: v, regra: regraOferta(o), isento: o.isento, venc: o.liquidez === 'vencimento' ? venc : null, de: hj, ate }, est.ctx);
+      const sim = simular(Object.assign({ valor: v, regra: regraOferta(o), venc: o.liquidez === 'vencimento' ? venc : null, de: hj, ate }, irOferta(o, hj)), est.ctx);
       linhas.push({ o, cabe, livre, impede, venc, liquido: sim.liquido, ganho: sim.liquido - v, rende: (sim.liquido / v - 1) * 100 });
     }
     linhas.sort((a, b) => (a.impede ? 1 : 0) - (b.impede ? 1 : 0) || b.rende - a.rende);
@@ -323,7 +378,7 @@
       if (l.impede || resto < 1) continue;
       const q = Math.min(resto, l.livre);
       if (q < 1 || (l.o.minimo && q < l.o.minimo)) continue;
-      const sim = simular({ valor: q, regra: regraOferta(l.o), isento: l.o.isento, venc: l.o.liquidez === 'vencimento' ? l.venc : null, de: hj, ate }, est.ctx);
+      const sim = simular(Object.assign({ valor: q, regra: regraOferta(l.o), venc: l.o.liquidez === 'vencimento' ? l.venc : null, de: hj, ate }, irOferta(l.o, hj)), est.ctx);
       partes.push({ o: l.o, valor: q, liquido: sim.liquido });
       resto -= q;
     }
@@ -344,13 +399,13 @@
       const sai = s.liquido == null ? s.valor : s.liquido;
       const ficar = simular({
         valor: s.valor, base: p.valorAplicado > 0 ? p.valorAplicado : s.valor, aplic: p.dataAplicacao || hj,
-        regra: s.vencida && !s.campanha ? { idx: 'CDI', taxa: 0 } : regraDe(p), isento: p.isento,
+        regra: s.vencida && !s.campanha ? { idx: 'CDI', taxa: 0 } : regraDe(p), isento: p.isento, fixo: p.irFixo,
         venc: p.vencimento && !s.campanha ? p.vencimento : null, de: hj, ate
       }, est.ctx);
       let melhor = null;
       for (const l of ranquear(sai, ate, est, hj)) {
         if (l.impede || ligada(p, l.o) || livre.get(l.o.id) < sai) continue;
-        const mover = simular({ valor: sai, regra: regraOferta(l.o), isento: l.o.isento, venc: l.o.liquidez === 'vencimento' ? l.venc : null, de: hj, ate }, est.ctx);
+        const mover = simular(Object.assign({ valor: sai, regra: regraOferta(l.o), venc: l.o.liquidez === 'vencimento' ? l.venc : null, de: hj, ate }, irOferta(l.o, hj)), est.ctx);
         const ganho = mover.liquido - ficar.liquido;
         if (!melhor || ganho > melhor.ganho) melhor = { o: l.o, venc: l.venc, ganho, mover: mover.liquido };
       }
@@ -367,8 +422,8 @@
   g.Calc = {
     dn, dt, dataValida, hoje, fixarHoje, soma, dias, uteis, ehUtil, proximoUtil, notaData,
     brl, brl0, num, pct, fix, dataBR, mesAno, mesLongo, semana, falta, lerNumero, lerTaxa,
-    aliqIOF, aliqIR, proximaFaixa, impostos, contexto, cdiEm, anual, emCDI, textoTaxa, evoluir,
-    situacao, taxaImplicita, conferirTaxa, resumo, simular, vaga, ligada, vencOferta, ranquear, repartir, trocas,
-    norm, mesmaMarca, ehCampanha, DEPOIS
+    aliqIOF, aliqIR, proximaFaixa, impostos, letraIsenta, irOferta, LETRAS_ISENTAS_ATE, IR_LETRAS, contexto, cdiEm, anual, emCDI, textoTaxa, evoluir,
+    situacao, taxaImplicita, conferirTaxa, resumo, simular, projetar, cdiMedio, vaga, ligada, vencOferta, ranquear, repartir, trocas,
+    norm, mesmaMarca, ehCampanha, regraDe, DEPOIS
   };
 })(typeof self !== 'undefined' ? self : this);

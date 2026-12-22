@@ -11,10 +11,12 @@
       if (!p.vencimento) continue;
       const tipo = C.ehCampanha(p) ? 'campanha' : 'vencimento';
       const id = p.vencimento + '|' + p.banco + '|' + tipo;
-      const e = mapa.get(id) || { id, data: p.vencimento, tipo, banco: p.banco, itens: [], valor: 0 };
+      const e = mapa.get(id) || { id, data: p.vencimento, tipo, banco: p.banco, itens: [], valor: 0, bruto: 0, liquido: 0, estimado: false };
       const s = C.situacao(p, est.ctx, hj);
+      /* no dia: quanto haverá antes e depois do imposto (o que já venceu fica como está) */
+      const n = p.vencimento > hj ? C.situacao(p, est.ctx, p.vencimento) : s;
       e.itens.push({ p, s });
-      e.valor += s.valor;
+      e.valor += s.valor; e.bruto += n.valor; e.liquido += n.saque.liquido; e.estimado = e.estimado || n.saque.estimado;
       mapa.set(id, e);
     }
     const lista = [...mapa.values()];
@@ -25,10 +27,25 @@
       if (prods.length === 1 && e.itens.length > 1) e.produto += ' (' + e.itens.length + ')';
       e.taxa = taxas.length <= 2 ? taxas.join(' e ') : taxas.length + ' taxas diferentes';
     }
-    for (const l of est.lembretes) if (l.data && !l.feito) lista.push({ id: 'l|' + l.id + '|' + l.data, data: l.data, tipo: 'lembrete', texto: l.texto, lembrete: l, itens: [], valor: 0 });
+    for (const l of est.lembretes) if (l.data && !l.feito) lista.push({ id: 'l|' + l.id + '|' + l.data, data: l.data, tipo: 'lembrete', texto: l.texto, lembrete: l, itens: [], valor: 0, bruto: 0, liquido: 0 });
+    for (const r of reunioes(est)) if (!r.estimada && r.data >= hj)
+      lista.push({ id: 'copom|' + r.data, data: r.data, tipo: 'copom', texto: 'Copom decide a Selic', selic: r.selic, itens: [], valor: 0, bruto: 0, liquido: 0 });
     for (const e of lista) e.dias = C.dias(hj, e.data);
     return lista.sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : b.valor - a.valor);
   }
+
+  /* ============ Copom ============ */
+  const reunioes = est => { const c = est.mercado && est.mercado.copom; return c && Array.isArray(c.reunioes) ? c.reunioes.filter(r => C.dataValida(r.data)) : []; };
+  /* o que o mercado espera para uma reunião, comparado com a Selic de hoje */
+  function esperado(est, r) {
+    if (!(r.selic > 0) || !(est.ind.selic > 0)) return '';
+    const d = r.selic - est.ind.selic;
+    return Math.abs(d) < 0.01 ? 'o mercado espera manter' : 'o mercado espera ' + (d < 0 ? 'cortar' : 'subir') + ' para ' + C.pct(r.selic);
+  }
+  const mudouSelic = m => m.selicDe > 0 && m.selicPara > 0 && Math.abs(m.selicDe - m.selicPara) >= 0.01;
+  const textoMudou = m => mudouSelic(m)
+    ? 'A Selic ' + (m.selicPara < m.selicDe ? 'caiu' : 'subiu') + ' de ' + C.pct(m.selicDe) + ' para ' + C.pct(m.selicPara)
+    : 'O CDI ' + (m.para < m.de ? 'caiu' : 'subiu') + ' de ' + C.pct(m.de) + ' para ' + C.pct(m.para);
 
   /* janela de até 3 dias em que muito dinheiro vence junto */
   function dataCritica(lista, total, hj) {
@@ -68,6 +85,11 @@
     const r = C.resumo(est.posicoes, est.ctx, hj);
 
     for (const e of evs) {
+      if (e.tipo === 'copom') {
+        if (e.dias <= 7) add('copom|' + e.data, 'info', 'Copom decide a Selic ' + C.falta(e.dias) + ' (' + C.dataBR(e.data).slice(0, 5) + ')',
+          'Hoje a Selic está em ' + C.pct(est.ind.selic) + (esperado(est, e) ? '; ' + esperado(est, e) : '') + '. O resultado sai à noite e o CDI muda no dia útil seguinte.', { a: 'copom', t: 'Ver' }, true);
+        continue;
+      }
       if (e.tipo === 'lembrete') {
         if (e.dias <= limite) add('lem|' + e.id, e.dias < 0 ? 'serio' : 'aviso', e.texto, (e.dias < 0 ? 'Era para ' : 'Até ') + C.dataBR(e.data) + ' · ' + C.falta(e.dias), { a: 'lembrete', v: e.lembrete.id, t: 'Ver' });
         continue;
@@ -130,9 +152,13 @@
       [...new Set(semData.map(p => p.banco))].join(' e ') + ': sem ela, o líquido de hoje é estimado.', { a: 'semData', t: 'Completar' }, true);
 
     if (est.cdiMudou && C.dias(est.cdiMudou.em, hj) <= 10) {
-      add('cdi|' + est.cdiMudou.em, 'info', 'O CDI mudou de ' + C.pct(est.cdiMudou.de) + ' para ' + C.pct(est.cdiMudou.para), 'Todas as taxas do app já foram recalculadas.', null, true);
+      const m = est.cdiMudou;
+      add('cdi|' + m.em, 'aviso', textoMudou(m), (mudouSelic(m) ? 'O CDI foi de ' + C.pct(m.de) + ' para ' + C.pct(m.para) + '. ' : '') +
+        'A carteira passa a render ' + C.brl0(r.ano) + ' por ano, antes do IR. As contas do app já usam a taxa nova.', { a: 'comparar', v: 'mercado', t: 'Ver o mercado' }, true);
     }
-    const novas = novasNoMercado(est, r);
+    if (hj <= '2027-01-31') add('lei15588', 'info', 'LCI e LCA novas pagam 5% de IR a partir de 2027',
+      'Lei 15.588/2026: as aplicadas até 31/12/2026 seguem isentas até o vencimento; as de 2027 em diante retêm 5% do rendimento. As contas do app já seguem essa regra.', { a: 'comparar', v: 'mercado', t: 'Ver o mercado' }, true);
+    const novas = novasNoMercado(est, r, hj);
     if (novas.length) add('merc|' + novas[0].id + '|' + novas.length, 'info', plural(novas.length, 'taxa nova', 'taxas novas') + ' no mercado acima da sua média',
       novas.slice(0, 2).map(o => o.banco + ' ' + (o.min != null ? 'até ' : '') + C.textoTaxa(o.idx, o.taxa)).join(' · '), { a: 'comparar', v: 'mercado', t: 'Ver' }, true);
 
@@ -155,18 +181,21 @@
   }
 
   /* ofertas do mercado que ainda não foram vistas e rendem mais que a média da carteira */
-  function novasNoMercado(est, r) {
+  function novasNoMercado(est, r, hj) {
     const v = est.cfg.vistas;
     if (!Array.isArray(v) || !r.total) return [];
     const visto = new Set(v);
-    return est.mercado.ofertas.filter(o => !visto.has(o.id) && !o.promo && C.emCDI(aaMercado(o, est.ctx), est.ctx) > Math.max(105, r.cdi))
-      .sort((a, b) => aaMercado(b, est.ctx) - aaMercado(a, est.ctx));
+    return est.mercado.ofertas.filter(o => !visto.has(o.id) && !o.promo && C.emCDI(aaMercado(o, est.ctx, hj), est.ctx) > Math.max(105, r.cdi))
+      .sort((a, b) => aaMercado(b, est.ctx, hj) - aaMercado(a, est.ctx, hj));
   }
-  /* taxa anual comparável: LCI e LCA, que não pagam IR, entram como se pagassem */
+  /* taxa anual comparável: LCI e LCA, que pagam menos IR, entram como se pagassem a tabela.
+     Até 31/12/2026 não pagam nada; de 2027 em diante, 5% (Lei 15.588/2026) */
   const IR_PRAZO = { ate1: 0.2, '1a3': 0.175, '3mais': 0.15 };
-  function aaMercado(o, ctx) {
+  function aaMercado(o, ctx, hj) {
     const aa = C.anual(o.idx, o.taxa, ctx);
-    return o.tipo === 'LCI' || o.tipo === 'LCA' ? aa / (1 - (IR_PRAZO[o.prazo] || 0.175)) : aa;
+    if (o.tipo !== 'LCI' && o.tipo !== 'LCA') return aa;
+    const fica = C.letraIsenta(hj || C.hoje()) ? 1 : 1 - C.IR_LETRAS / 100;
+    return aa * fica / (1 - (IR_PRAZO[o.prazo] || 0.175));
   }
 
   /* ============ Notificações do aparelho ============ */
@@ -175,7 +204,14 @@
     const marcos = [...new Set([0, 1, 3, 7, est.cfg.diasAviso || 15])].sort((a, b) => a - b);
     const ja = est.cfg.avisados || {};
     const saida = [];
+    const m = est.cdiMudou;
+    if (m && C.dias(m.em, hj) <= 5 && !ja['cdi|' + m.em])
+      saida.push({ chave: 'cdi|' + m.em, titulo: textoMudou(m), corpo: (mudouSelic(m) ? 'O CDI foi de ' + C.pct(m.de) + ' para ' + C.pct(m.para) + '. ' : '') + 'As contas do app já usam a taxa nova.', tag: 'cdi' });
     for (const e of eventos(est, hj)) {
+      if (e.tipo === 'copom') {
+        if (e.dias === 0 && !ja[e.id]) saida.push({ chave: e.id, titulo: 'Copom decide a Selic hoje', corpo: 'Selic em ' + C.pct(est.ind.selic) + (esperado(est, e) ? '; ' + esperado(est, e) : '') + '. O resultado sai à noite.', tag: e.id });
+        continue;
+      }
       if (e.dias < -5) continue;
       const marco = e.dias < 0 ? -1 : marcos.find(m => e.dias <= m);
       if (marco == null) continue;
@@ -209,7 +245,7 @@
   function ics(est, hj, op) {
     const porData = new Map();
     for (const e of eventos(est, hj)) {
-      if (e.dias < 0) continue;
+      if (e.dias < 0 || (e.tipo === 'copom' && !op.copom)) continue;
       if (!porData.has(e.data)) porData.set(e.data, []);
       porData.get(e.data).push(e);
     }
@@ -225,19 +261,22 @@
       L.push('END:VEVENT');
     };
     const antes = est.cfg.diasAviso || 15;
+    const r$ = v => C.brl(v).replace(/\u00a0/g, ' ');
     for (const [data, es] of porData) {
       const comValor = es.filter(e => e.valor > 0);
       const bancos = [...new Set(comValor.map(e => e.banco))].join(' e ');
-      const soma = comValor.reduce((s, e) => s + e.valor, 0);
-      const val = op.valores && soma ? ' (' + C.brl(soma).replace(/\u00a0/g, ' ') + ')' : '';
-      const so = es.filter(e => e.tipo === 'lembrete').map(e => e.texto);
+      const soma = comValor.reduce((s, e) => s + e.bruto, 0);
+      const val = op.valores && soma ? ' (' + r$(soma) + ')' : '';
+      const so = es.filter(e => e.tipo === 'lembrete' || e.tipo === 'copom').map(e => e.texto);
       const nucleo = bancos ? bancos + val : so.join(' · ');
       const linhas = es.map(e => e.tipo === 'lembrete' ? '• ' + e.texto
-        : '• ' + e.banco + ' · ' + e.produto + ' · ' + e.taxa + (op.valores ? ' · ' + C.brl(e.valor).replace(/\u00a0/g, ' ') : '') + (e.tipo === 'campanha' ? ' (fim da campanha)' : ''));
+        : e.tipo === 'copom' ? '• ' + e.texto + ' (hoje ' + C.pct(est.ind.selic) + (esperado(est, e) ? '; ' + esperado(est, e) : '') + '). O resultado sai à noite.'
+          : '• ' + e.banco + ' · ' + e.produto + ' · ' + e.taxa + (op.valores ? ' · ' + r$(e.bruto) + ' bruto, ' + (e.estimado ? '≈ ' : '') + r$(e.liquido) + ' líquido' : '') + (e.tipo === 'campanha' ? ' (fim da campanha)' : ''));
       const nota = C.notaData(data);
-      const desc = linhas.join('\n') + (nota ? '\n' + nota : '') + (bancos ? '\nAntes da data: decidir para onde vai, para o banco não reaplicar a uma taxa menor.' : '');
+      const desc = linhas.join('\n') + (nota && bancos ? '\n' + nota : '') + (bancos ? '\nAntes da data: decidir para onde vai, para o banco não reaplicar a uma taxa menor.' : '');
       const verbo = comValor.some(e => e.tipo === 'vencimento') ? 'Vence' : 'Campanha acaba';
-      evento('dia-' + data, data, bancos ? verbo + ' hoje: ' + nucleo : nucleo, desc, ['-PT15H', 'PT9H']);
+      const soCopom = es.every(e => e.tipo === 'copom');
+      evento('dia-' + data, data, bancos ? verbo + ' hoje: ' + nucleo : nucleo, desc, soCopom ? ['PT19H'] : ['-PT15H', 'PT9H']);
       const prev = C.soma(data, -antes);
       if (op.antes && bancos && prev > hj) evento('antes-' + data, prev, verbo + ' em ' + antes + ' dias: ' + nucleo, C.dataBR(data) + '\n' + desc, ['PT9H']);
     }
@@ -245,5 +284,5 @@
     return { texto: L.map(dobrar).join('\r\n') + '\r\n', qtd, datas: porData.size };
   }
 
-  g.Agenda = { eventos, dataCritica, textoDatas, alertas, novasNoMercado, aaMercado, notificacoes, ics, plural };
+  g.Agenda = { eventos, dataCritica, textoDatas, alertas, novasNoMercado, aaMercado, notificacoes, ics, plural, reunioes, esperado, textoMudou };
 })(typeof self !== 'undefined' ? self : this);
