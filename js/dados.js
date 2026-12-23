@@ -44,7 +44,7 @@
   const PADRAO = {
     diasAviso: 15, ordem: 'taxa', oculto: false, prazo: 90, ultimoBackup: null, dispensados: {},
     vistas: null, cores: {}, icsValores: true, icsAntes: true, icsCopom: true, avisar: false, avisados: {},
-    cenario: 'focus', verLiquido: false
+    cenario: 'focus', verLiquido: false, compararCom: 'meus', bancosFora: []
   };
   /* último recurso, só se não houver rede nem taxas.json: valores de 09/12/2026 */
   const INDICES = { cdiDia: 0.050788, cdiAno: 13.65, cdiMudancas: [['2026-09-17', 0.050788]], cdiAte: '2026-12-09', selic: 13.75, ipca12: 4.63 };
@@ -126,6 +126,10 @@
     const cfg = {};
     if (j.config && typeof j.config === 'object') {
       for (const k of ['diasAviso', 'prazo']) if (numOuNada(j.config[k]) > 0) cfg[k] = numOuNada(j.config[k]);
+      if (j.config.compararCom === 'todos' || j.config.compararCom === 'meus') cfg.compararCom = j.config.compararCom;
+      if (j.config.cenario === 'atual' || j.config.cenario === 'focus') cfg.cenario = j.config.cenario;
+      for (const k of ['verLiquido', 'icsCopom', 'icsValores', 'icsAntes']) if (typeof j.config[k] === 'boolean') cfg[k] = j.config[k];
+      if (Array.isArray(j.config.bancosFora)) cfg.bancosFora = j.config.bancosFora.map(b => txt(b, 40)).filter(Boolean).slice(0, 50);
       if (j.config.cores && typeof j.config.cores === 'object') {
         cfg.cores = {};
         for (const k of Object.keys(j.config.cores)) { const n = numOuNada(j.config.cores[k]); if (n >= 0 && n <= 8) cfg.cores[C.norm(k)] = n; }

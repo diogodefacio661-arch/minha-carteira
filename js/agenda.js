@@ -166,7 +166,7 @@
       'Lei 15.588/2026: as aplicadas até 31/12/2026 seguem isentas até o vencimento; as de 2027 em diante retêm 5% do rendimento. As contas do app já seguem essa regra.', { a: 'comparar', v: 'mercado', t: 'Ver o mercado' }, true);
     const novas = novasNoMercado(est, r, hj);
     if (novas.length) add('merc|' + novas[0].id + '|' + novas.length, 'info', plural(novas.length, 'taxa nova', 'taxas novas') + ' no mercado acima da sua média',
-      novas.slice(0, 2).map(o => o.banco + ' ' + (o.min != null ? 'até ' : '') + C.textoTaxa(o.idx, o.taxa)).join(' · '), { a: 'comparar', v: 'mercado', t: 'Ver' }, true);
+      novas.slice(0, 2).map(o => o.banco + ' ' + C.textoOferta(o)).join(' · '), { a: 'comparar', v: 'mercado', t: 'Ver' }, true);
 
     for (const b of r.bancos) {
       if (b.total > 250000) add('fgc|' + b.banco, 'aviso', b.banco + ' passou do limite do FGC', 'São ' + C.brl0(b.total) + '; a garantia cobre R$ 250 mil por CPF em cada instituição.', { a: 'verBanco', v: b.banco, t: 'Ver' });
@@ -191,14 +191,14 @@
     const v = est.cfg.vistas;
     if (!Array.isArray(v) || !r.total) return [];
     const visto = new Set(v);
-    return est.mercado.ofertas.filter(o => !visto.has(o.id) && !o.promo && C.emCDI(aaMercado(o, est.ctx, hj), est.ctx) > Math.max(105, r.cdi))
+    return est.mercado.ofertas.filter(o => !visto.has(o.id) && !o.promo && !C.soMaxima(o) && C.emCDI(aaMercado(o, est.ctx, hj), est.ctx) > Math.max(105, r.cdi))
       .sort((a, b) => aaMercado(b, est.ctx, hj) - aaMercado(a, est.ctx, hj));
   }
   /* taxa anual comparável: LCI e LCA, que pagam menos IR, entram como se pagassem a tabela.
      Até 31/12/2026 não pagam nada; de 2027 em diante, 5% (Lei 15.588/2026) */
   const IR_PRAZO = { ate1: 0.2, '1a3': 0.175, '3mais': 0.15 };
   function aaMercado(o, ctx, hj) {
-    const aa = C.anual(o.idx, o.taxa, ctx);
+    const aa = C.anual(o.idx, C.taxaReal(o), ctx);
     if (o.tipo !== 'LCI' && o.tipo !== 'LCA') return aa;
     const fica = C.letraIsenta(hj || C.hoje()) ? 1 : 1 - C.IR_LETRAS / 100;
     return aa * fica / (1 - (IR_PRAZO[o.prazo] || 0.175));

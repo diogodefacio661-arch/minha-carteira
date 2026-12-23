@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import unicodedata
@@ -37,6 +38,10 @@ COPOM = {"R1/2027": "2027-01-27", "R2/2027": "2027-03-17", "R3/2027": "2027-04-2
 TIPO_TD = {"Tesouro Selic": "SELIC", "Tesouro Prefixado": "PRE", "Tesouro Prefixado com Juros Semestrais": "PRE",
            "Tesouro IPCA+": "IPCA", "Tesouro IPCA+ com Juros Semestrais": "IPCA"}
 CABECALHO = {"User-Agent": "Mozilla/5.0 (atualizador de taxas)", "Accept": "application/json"}
+# Raiz SSL da ICP-Brasil (v10, do ITI): Inter, Caixa, Bradesco e outros usam, e o Python não traz.
+# Só entra quando o certificado comum falha, e só se o arquivo tiver esta impressão digital.
+RAIZ_BR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icp-brasil-v10.pem")
+RAIZ_BR_SHA256 = "6e0bff069a26994c15de2c4888cc54af84882e5495b7fbf66be9ccffec7489f6"
 TEMPO = 20                # segundos por consulta
 PAGINAS = 12              # no máximo, por banco
 GUARDAR_DIAS = 20         # oferta de banco que não respondeu some depois disso
@@ -65,11 +70,24 @@ PRAZO = {"1_360": "ate1", "361_1080": "1a3", "1081+": "3mais"}
 FAIXA = {"CDI": (85.0, 250.0), "PRE": (6.0, 22.0), "IPCA": (3.0, 14.0)}
 
 
+def contexto_br():
+    """Conexão segura que também aceita a raiz da ICP-Brasil, conferida pela impressão digital."""
+    with open(RAIZ_BR, encoding="ascii") as f:
+        pem = f.read()
+    pem = pem[pem.index("-----BEGIN"):]
+    if hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() != RAIZ_BR_SHA256:
+        raise RuntimeError("raiz da ICP-Brasil não confere")
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(cadata=pem)
+    return ctx
+
+
 def ler(url, tentativas=2, texto=False, tempo=TEMPO):
-    erro = None
-    for _ in range(tentativas):
+    erro, contexto, feitas = None, None, 0
+    while feitas < tentativas:
+        feitas += 1
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=tempo) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=tempo, context=contexto) as r:
                 bruto = r.read()
                 return bruto.decode("latin-1") if texto else json.loads(bruto.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
@@ -78,6 +96,9 @@ def ler(url, tentativas=2, texto=False, tempo=TEMPO):
                 break
         except Exception as e:  # rede fora, certificado, JSON ruim
             erro = e
+            if contexto is None and isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError):
+                contexto, feitas = contexto_br(), feitas - 1      # banco com certificado da ICP-Brasil: tenta de novo com a raiz dela
+                continue
         time.sleep(1)
     raise RuntimeError(str(erro)[:120])
 
@@ -215,6 +236,24 @@ def limpar_emissor(txt):
     return txt[:40]
 
 
+def taxa_tipica(r, lo, hi):
+    """A taxa do meio do que os clientes conseguiram de fato. O banco publica 4 faixas, cada uma com
+    a mediana (value) e o percentual das operações (operationRate); None se ele não preencheu direito."""
+    fx = [(v * 100, q) for v, q in ((numero(p.get("value")), numero(p.get("operationRate"))) for p in r.get("prices") or []) if v is not None and q]
+    total = sum(q for _, q in fx)
+    if not 0.9 <= total <= 1.15:
+        return None
+    acum = 0
+    for v, q in sorted(fx):
+        acum += q
+        if acum >= total / 2:
+            return round(v, 2) if lo <= v <= hi else None
+
+
+def taxa_real(o):
+    return o.get("tipica", o["taxa"])
+
+
 def normalizar(nome, reg):
     tipo = reg.get("investmentType")
     ind = reg.get("index") or {}
@@ -249,8 +288,12 @@ def normalizar(nome, reg):
         o["min"] = mn
     elif mn is None:
         o["min"] = 0
-    # taxa muito alta, ou faixa larga demais: costuma ser promoção ou caso negociado
-    if idx == "CDI" and (mx > 130 or (mx > 115 and "min" in o and mx - o["min"] >= 30)):
+    # quando é "até", guarda também a taxa típica
+    t = taxa_tipica(r, lo, hi) if "min" in o else None
+    if t is not None and t <= mx + 0.01:
+        o["tipica"] = t
+    # taxa muito alta, ou faixa larga demais sem a típica: costuma ser promoção ou caso negociado
+    if idx == "CDI" and (taxa_real(o) > 130 or (t is None and mx > 115 and "min" in o and mx - o["min"] >= 30)):
         o["promo"] = 1
     ap = numero(cond.get("minimumAmount"))
     if ap and ap > 1:
@@ -283,12 +326,26 @@ def ofertas_do_banco(url, nome):
 def valor_comparavel(o, ind):
     """Taxa anual bruta equivalente, só para ordenar e cortar a lista."""
     if o["idx"] == "CDI":
-        aa = ((1 + ind["cdiDia"] / 100 * o["taxa"] / 100) ** 252 - 1) * 100
+        aa = ((1 + ind["cdiDia"] / 100 * taxa_real(o) / 100) ** 252 - 1) * 100
     elif o["idx"] == "PRE":
-        aa = o["taxa"]
+        aa = taxa_real(o)
     else:
-        aa = ((1 + ind.get("ipca12", 4.5) / 100) * (1 + o["taxa"] / 100) - 1) * 100
+        aa = ((1 + ind.get("ipca12", 4.5) / 100) * (1 + taxa_real(o) / 100) - 1) * 100
     return aa / 0.825 if o["tipo"] in ("LCI", "LCA") else aa
+
+
+def marcar_promo(todas, ind):
+    """Prefixado ou IPCA+ que paga mais de 130% do CDI (antes do IR) também costuma ser promoção ou caso negociado."""
+    teto = ind["cdiAno"] * 1.3
+    for o in todas:
+        if o["idx"] == "PRE":
+            aa = taxa_real(o)
+        elif o["idx"] == "IPCA":
+            aa = ((1 + ind.get("ipca12", 4.5) / 100) * (1 + taxa_real(o) / 100) - 1) * 100
+        else:
+            continue
+        if aa > teto:
+            o["promo"] = 1
 
 
 def enxugar(todas, ind):
@@ -377,6 +434,7 @@ def main():
     for o in novas:
         o["em"] = hoje.isoformat()
     sobra = [o for o in antigo.get("ofertas", []) if o["banco"] not in vieram and o.get("em", "") >= limite]
+    marcar_promo(novas + sobra, ind)
     ofertas = enxugar(novas + sobra, ind)
 
     # duas marcas com o mesmo banco por trás (ex.: BTG) publicam a mesma lista

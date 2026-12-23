@@ -70,7 +70,8 @@
   const ntCand = (c, valor) => C.notas({ pct: c.pct, classe: c.classe, liquidez: c.classe === 'diaria' ? 'diaria' : c.mercadoDiario ? 'mercado' : c.carencia ? 'carencia' : 'vencimento',
     dias: c.venc ? C.dias(E.hj, c.venc) : { ate1: 360, '1a3': 720, '3mais': 1440 }[c.classe], garantia: C.garantiaDe(c) }, cands(), valor || 1000);
   const nivelNota = n => n >= 8 ? 'alto' : n >= 5 ? 'medio' : 'baixo';
-  const chips = nt => nt ? `<span class="notas" title="Notas de 0 a 10">${[['Rend.', nt.rend], ['Seg.', nt.seg], ['Liq.', nt.liq]].map(([r, x]) => `<i class="n ${nivelNota(x.n)}">${r} ${x.n}</i>`).join('')}</span>` : '';
+  /* semRend: o banco só informou a taxa máxima, então não dá para dar nota ao rendimento */
+  const chips = (nt, semRend) => nt ? `<span class="notas" title="Notas de 0 a 10">${[['Rend.', nt.rend], ['Seg.', nt.seg], ['Liq.', nt.liq]].map(([r, x], i) => i === 0 && semRend ? '<i class="n">Rend. ?</i>' : `<i class="n ${nivelNota(x.n)}">${r} ${x.n}</i>`).join('')}</span>` : '';
   const SELO = { vermelho: ['critico', 'alerta', 'rende bem abaixo do mercado'], amarelo: ['aviso', 'alerta', 'tem melhor no mercado'], verde: ['bom', 'certo', 'taxa boa'] };
   /* bloco das notas com a explicação de cada uma, para a folha de detalhe */
   function blocoNotas(nt, extra) {
@@ -269,6 +270,28 @@
   const LEGENDA = 'Rend., Seg. e Liq.: notas de 0 a 10 para rendimento (contra o melhor com o mesmo resgate), segurança (garantia) e liquidez. Não é recomendação de investimento.';
 
   /* ============ Agenda ============ */
+  /* carteira inteira no fim de cada mês: quanto teria líquido e quanto rendeu no mês */
+  function cartaoMeses() {
+    if (!E.posicoes.length) return '';
+    const n = E.mesesVer || 36, r = C.resumo(E.posicoes, E.ctx, E.hj), l = [];
+    let antes = r.liquido;
+    for (let i = 0; l.length < n; i++) {
+      const f = C.fimDoMes(E.hj, i);
+      if (f <= E.hj) continue;
+      const p = C.projetar(E.posicoes, E.ctx, E.hj, f);
+      l.push({ f, b: p.bruto, l: p.liquido, ganho: p.liquido - antes });
+      antes = p.liquido;
+    }
+    const max = Math.max(1, ...l.map(x => Math.abs(x.ganho))), ult = l[l.length - 1];
+    if (!(r.liquido >= 1)) return '';
+    const aa = (Math.pow(ult.l / r.liquido, 365 / C.dias(E.hj, ult.f)) - 1) * 100;
+    return `<section class="cartao estreita"><h2>Carteira no fim de cada mês</h2>
+      <p class="dica">Líquido, sem IR e IOF, se sacasse tudo no último dia do mês sem mexer em nada antes. O que vence fica a ${C.DEPOIS}% do CDI. ${cenarioTexto(ult.f)} A barra é o quanto rendeu no mês.</p>
+      <div class="barras">${l.map(x => `<div class="mes"><span>${C.mesAno(x.f)}</span><span><i style="width:${Math.max(0.8, Math.abs(x.ganho) / max * 100).toFixed(1)}%"${x.ganho < 0 ? ' class="neg"' : ''}></i></span><span><b>${brl0(x.l)}</b><small>${x.ganho < 0 ? '−' : '+'}${brl0(Math.abs(x.ganho))} no mês</small></span></div>`).join('')}
+        <div class="tot"><span>${l.length} meses</span><span>rende ${brl0(ult.l - r.liquido)} líquido, ${C.pct(aa)} ao ano</span><span><b>${brl0(ult.l)}</b><small>bruto ${brl0(ult.b)}</small></span></div></div>
+      ${n < 60 ? '<button type="button" class="lk" data-a="maisMeses">Mostrar mais 12 meses</button>' : ''}
+    </section>`;
+  }
   function telaAgenda() {
     const evs = A.eventos(E, E.hj), liq = E.cfg.verLiquido;
     /* por mês: bruto e líquido no dia de cada vencimento */
@@ -301,6 +324,7 @@
         <div class="tot"><span>Total</span><span>do que vence nessas datas</span><span><b>${brl0(val(tot))}</b><small>${outro(tot)}</small></span></div></div>
       <dl class="fatos carteira-toda"><div><dt>Carteira inteira hoje</dt><dd><b>${brl(liq ? r.liquido : r.total)}</b><small>${liq ? 'líquido · bruto ' + brl(r.total) : 'bruto · líquido ' + brl(r.liquido)}</small></dd></div>
         ${semPrazo >= 1 ? `<div><dt>Sem data de vencimento</dt><dd>${brl(semPrazo)}<small>cofrinhos e contas, fora das barras</small></dd></div>` : ''}</dl></section>` : ''}
+    ${cartaoMeses()}
     ${semData.length ? `<section class="cartao estreita"><h2>Para decidir</h2><ul class="linhas">${semData.map(l => `<li><button type="button" class="linha" data-a="lembrete" data-v="${esc(l.id)}"><span class="al-ico">${ico('lembrete')}</span><span class="meio"><b>${esc(l.texto)}</b><small>sem data</small></span><span></span></button></li>`).join('')}</ul></section>` : ''}
     <section class="cartao estreita">${evs.length ? linhas : '<p class="dica">Nenhum vencimento nem lembrete cadastrado.</p>'}</section>
     <p class="rodape estreita">${semPrazo > 0 ? brl(semPrazo) + ' estão em aplicações sem prazo. ' : ''}${feitos.length ? `<button type="button" class="lk fraco" data-a="feitos">${plural(feitos.length, 'lembrete feito', 'lembretes feitos')}</button>` : ''}</p>`;
@@ -353,7 +377,7 @@
     } else if (tipo === 'm') {
       const o = E.mercado.ofertas.find(x => x.id === id);
       if (!o) return;
-      Object.assign(s, { idx: o.idx, taxa: o.taxa, ir: o.tipo[0] === 'L' ? 'letra' : 'tabela', liq: o.resgate === 'diaria' ? 'diaria' : o.resgate === 'carencia' ? 'carencia' : 'vencimento', garantia: 'fgc', nomeBase: o.banco + ' · ' + o.tipo + ' (Open Finance)' });
+      Object.assign(s, { idx: o.idx, taxa: C.taxaReal(o), ir: o.tipo[0] === 'L' ? 'letra' : 'tabela', liq: o.resgate === 'diaria' ? 'diaria' : o.resgate === 'carencia' ? 'carencia' : 'vencimento', garantia: 'fgc', nomeBase: o.banco + ' · ' + o.tipo + (o.tipica != null ? ' (taxa típica, Open Finance)' : ' (Open Finance)') });
       if (o.resgate !== 'diaria') s.venc = C.soma(E.hj, { ate1: 360, '1a3': 720, '3mais': 1440 }[o.prazo] || 365);
     }
   }
@@ -362,7 +386,9 @@
     const grupo = (rot, l) => l.length ? `<optgroup label="${esc(rot)}">${l.map(x => `<option value="${esc(x[0])}"${s.base === x[0] ? ' selected' : ''}>${esc(x[1])}</option>`).join('')}</optgroup>` : '';
     const suas = E.ofertas.filter(o => o.disponivel !== false).map(o => ['o:' + o.id, o.banco + ' · ' + o.produto + ' · ' + taxaTxt(o)]);
     const td = ((E.mercado.tesouro || {}).titulos || []).filter(t => !t.juros).map(t => ['t:' + t.nome, t.nome + ' · ' + textoTitulo(t)]);
-    const merc = cands().filter(c => c.fonte === 'mercado').slice(0, 15).map(c => ['m:' + c.id, c.nome]);
+    /* do mercado, as que mais rendem em qualquer banco (aqui é para explorar), avisando onde você não tem conta */
+    const merc = E.mercado.ofertas.filter(o => !o.promo && !C.soMaxima(o)).map(o => C.candMercado(o, E.ctx, E.hj)).sort((a, b) => b.pct - a.pct).slice(0, 20)
+      .map(c => ['m:' + c.id, c.nome + (meuBanco(c.banco) ? '' : ' (sem conta)')]);
     return `<section class="cartao estreita"><form class="form" data-f="nada">
         <label class="campo largo grande"><span>Quanto você vai depositar? (R$)</span><input data-s="valor" inputmode="decimal" autocomplete="off" placeholder="1.000,00" value="${s.valor ? C.fix(s.valor, 2) : ''}"></label>
         <label class="campo largo"><span>Usar uma taxa (ou digite abaixo)</span><select data-s="base"><option value="">Digitar a taxa</option>${grupo('Suas taxas', suas)}${grupo('Tesouro Direto', td)}${grupo('Mercado, as que mais rendem', merc)}</select></label>
@@ -465,17 +491,18 @@
     const promo = l.filter(o => o.promo).length;
     if (!E.verPromo) l = l.filter(o => !o.promo);
     if (E.soMeus) l = l.filter(o => meuBanco(o.banco));
-    l = l.map(o => ({ o, aa: A.aaMercado(o, E.ctx, E.hj) })).sort((a, b) => b.aa - a.aa);
+    /* quem só informou a máxima vai para o fim: não dá para saber quanto é comum conseguir */
+    l = l.map(o => ({ o, aa: A.aaMercado(o, E.ctx, E.hj) })).sort((a, b) => C.soMaxima(a.o) - C.soMaxima(b.o) || b.aa - a.aa);
     const ok = m.fontes.filter(f => f.ok && f.qtd).length;
     return `
     ${fichasMercado()}
     <section class="cartao estreita">
       <h2>O que os bancos estão pagando</h2>
-      <p class="dica">${m.geradoEm ? `Dados oficiais do Open Finance, de ${plural(ok, 'banco', 'bancos')}, lidos em ${C.dataBR(m.geradoEm.slice(0, 10))}.` : 'Ainda sem dados do mercado: toque em atualizar, no alto.'} “Até” é a maior taxa praticada; pode depender de valor ou de ser cliente novo.</p>
+      <p class="dica">${m.geradoEm ? `Dados oficiais do Open Finance, de ${plural(ok, 'banco', 'bancos')}, lidos em ${C.dataBR(m.geradoEm.slice(0, 10))}.` : 'Ainda sem dados do mercado: toque em atualizar, no alto.'} <b>Típica</b> é a taxa do meio do que os clientes conseguiram de fato, segundo o próprio banco. “Até” é só a máxima: o banco não informou quanto é comum.</p>
       <div class="marcas"><label class="marca"><input type="checkbox" data-m="soMeus"${E.soMeus ? ' checked' : ''}> Só meus bancos</label>${promo ? `<label class="marca"><input type="checkbox" data-m="verPromo"${E.verPromo ? ' checked' : ''}> Mostrar taxas promocionais (${promo})</label>` : ''}</div>
       ${l.length ? `<ul class="linhas">${l.slice(0, E.quantos).map(({ o, aa }) => `<li><button type="button" class="linha" data-a="doMercado" data-v="${esc(o.id)}">${selo(o.banco)}
-        <span class="meio"><b>${esc(o.banco)} · ${o.min != null ? 'até ' : ''}${C.textoTaxa(o.idx, o.taxa)}</b><small>${o.tipo}${o.tipo[0] === 'L' ? textoLetra() : ''}${o.emissor ? ' · ' + esc(o.emissor) : ''}${o.aplicMin ? ' · mín. ' + brl0(o.aplicMin) : ''}${o.resgate === 'carencia' ? ' · resgate após carência' : ''}${o.promo ? ' · promoção' : ''}</small></span>
-        <span class="fim"><b>${C.num(C.emCDI(aa, E.ctx), 0)}%</b><small>do CDI</small></span>${chips(ntCand(C.candMercado(o, E.ctx, E.hj), o.aplicMin))}</button></li>`).join('')}</ul>
+        <span class="meio"><b>${esc(o.banco)} · ${C.textoOferta(o)}</b>${o.tipica != null ? `<small>taxa típica; a máxima é ${C.textoTaxa(o.idx, o.taxa)}</small>` : ''}<small>${o.tipo}${o.tipo[0] === 'L' ? textoLetra() : ''}${o.emissor ? ' · ' + esc(o.emissor) : ''}${o.aplicMin ? ' · mín. ' + brl0(o.aplicMin) : ''}${o.em && m.geradoEm && o.em < m.geradoEm.slice(0, 10) ? ' · visto em ' + C.dataBR(o.em).slice(0, 5) : ''}${o.resgate === 'carencia' ? ' · resgate após carência' : ''}${o.promo ? ' · promoção' : ''}</small></span>
+        <span class="fim"><b>${C.soMaxima(o) ? 'até ' : ''}${C.num(C.emCDI(aa, E.ctx), 0)}%</b><small>do CDI</small></span>${chips(ntCand(C.candMercado(o, E.ctx, E.hj), o.aplicMin), C.soMaxima(o))}</button></li>`).join('')}</ul>
         ${l.length > E.quantos ? `<button type="button" class="lk" data-a="maisMercado">Mostrar mais (${l.length - E.quantos})</button>` : ''}`
         : '<p class="dica">Nada neste filtro.</p>'}
     </section>
@@ -517,7 +544,7 @@
 
   /* ============ Mais ============ */
   function telaMais() {
-    const m = E.mercado, fora = m.fontes.filter(f => !f.ok);
+    const m = E.mercado, fora = m.fontes.filter(f => !f.ok || !f.qtd);
     const quando = E.ind.lidoEm ? new Date(E.ind.lidoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nunca';
     return `<div class="cab estreita"><h2>Mais</h2></div>
     <section class="cartao estreita"><h2>Backup</h2><ul class="ajustes">
@@ -534,10 +561,13 @@
         <div><dt>IPCA em 12 meses</dt><dd>${E.ind.ipca12 != null ? C.pct(E.ind.ipca12) : '?'}</dd></div>
         <div><dt>Lido em</dt><dd>${quando}<small>Banco Central</small></dd></div>
         <div><dt>Mercado</dt><dd>${m.ofertas.length ? plural(m.ofertas.length, 'taxa', 'taxas') : 'sem dados'}<small>${m.geradoEm ? 'Open Finance, ' + C.dataBR(m.geradoEm.slice(0, 10)) : ''}</small></dd></div></dl>
-        ${fora.length ? `<details><summary>${plural(fora.length, 'banco não respondeu', 'bancos não responderam')}</summary><p class="dica">${esc(fora.map(f => f.banco).join(', '))}</p></details>` : ''}
+        ${fora.length ? `<details><summary>${plural(fora.length, 'banco sem taxa', 'bancos sem taxa')} hoje</summary><p class="dica">${esc(fora.map(f => f.banco + (f.ok ? ' (publicou a lista sem taxas)' : ' (não respondeu)')).join(', '))}</p></details>` : ''}
         <div class="bts"><button type="button" class="bt sec" data-a="atualizar">${ico('girar', 'p')}Atualizar agora</button><button type="button" class="bt neutro" data-a="copom">Selic e Copom</button></div></li>
       <li><div class="fila"><label for="cenario">Projeções e comparações<span class="dica" style="display:block">${E.cfg.cenario === 'atual' ? 'Supõem o CDI de hoje até o fim.' : 'O CDI segue a Selic esperada pelo mercado (Boletim Focus).'}</span></label>
-        <select id="cenario" data-m="cenario"><option value="focus"${E.cfg.cenario !== 'atual' ? ' selected' : ''}>Focus</option><option value="atual"${E.cfg.cenario === 'atual' ? ' selected' : ''}>CDI parado</option></select></div></li></ul></section>
+        <select id="cenario" data-m="cenario"><option value="focus"${E.cfg.cenario !== 'atual' ? ' selected' : ''}>Focus</option><option value="atual"${E.cfg.cenario === 'atual' ? ' selected' : ''}>CDI parado</option></select></div></li>
+      <li><div class="fila"><label for="comparar-com">“Tem coisa melhor” compara com<span class="dica" style="display:block">${E.cfg.compararCom === 'todos' ? 'Todos os bancos do Open Finance, inclusive onde você não tem conta.' : 'Só os bancos onde você já tem dinheiro ou taxa salva, e o Tesouro.'}</span></label>
+        <select id="comparar-com" data-m="compararCom"><option value="meus"${E.cfg.compararCom !== 'todos' ? ' selected' : ''}>Meus bancos</option><option value="todos"${E.cfg.compararCom === 'todos' ? ' selected' : ''}>Todos</option></select></div></li>
+      ${(E.cfg.bancosFora || []).length ? `<li><p class="dica">Fora das comparações:</p><div class="bts">${E.cfg.bancosFora.map(b => `<button type="button" class="bt neutro" data-a="voltarBanco" data-v="${esc(b)}">${esc(b)} ✕</button>`).join('')}</div></li>` : ''}</ul></section>
     <section class="cartao estreita"><h2>Sobre</h2><ul class="ajustes">
       <li><p class="dica">As contas usam o CDI de cada dia útil, o IR regressivo (22,5% a 15%), os 5% das LCI e LCA de 2027 em diante (Lei 15.588/2026) e o IOF dos primeiros 30 dias. Daqui para a frente, o CDI segue a Selic esperada pelo Focus, ou fica parado, se você escolher acima. O app só mostra e compara: quem move o dinheiro é você, no banco. Não é recomendação de investimento.</p></li>
       <li><div class="bts"><button type="button" class="bt perigo" data-a="apagarTudo">Apagar tudo deste aparelho</button></div></li></ul></section>`;
@@ -729,8 +759,9 @@
     const espera = s && s.faixa && s.faixa.emDias <= 30 && s.faixa.economia >= 1 ? `<span>Se der para esperar até ${C.dataBR(s.faixa.data)}, o IR cai para ${C.num(s.faixa.para)}% e você economiza ${brl(s.faixa.economia)}.</span>` : '';
     return `<div class="caixa-melhor ${nt.cor}"><b>${nt.cor === 'vermelho' ? 'Rende bem abaixo do mercado' : 'Tem melhor no mercado'}</b>
       <span>${esc(m.nome)} rende como ${C.num(m.pct, 0)}% do CDI, contra ${C.num(nt.pct, 0)}% aqui, com o mesmo resgate. Trocar hoje daria <b>+${brl(nt.ganho)}</b> até ${C.dataBR(nt.ate)}, já pagando o IR e o IOF de sair.</span>
-      ${espera}<span>${m.fonte === 'mercado' ? 'Taxa publicada pelo banco no Open Finance: confira as condições antes de mover.' : m.fonte === 'tesouro' ? 'Taxa do Tesouro Direto de hoje.' : 'Uma das suas taxas salvas.'}</span>
-      <div class="bts"><button type="button" class="bt sec" data-a="irDaFolha" data-v="comparar/${onde}">Ver ${onde === 'trocar' ? 'a troca' : 'no mercado'}</button></div></div>`;
+      ${espera}<span>${m.fonte === 'mercado' ? (m.precisaConta ? `Precisa ter conta no ${esc(m.banco)}. ` : '') + 'Taxa publicada pelo próprio banco no Open Finance; as condições (prazo, valor, ser cliente novo) só o app do banco confirma.' : m.fonte === 'tesouro' ? 'Taxa do Tesouro Direto de hoje.' : 'Uma das suas taxas salvas.'}</span>
+      <div class="bts">${m.fonte === 'mercado' ? `<button type="button" class="bt sec" data-a="doMercado" data-v="${esc(m.id)}">Conferi no banco: salvar</button><button type="button" class="bt neutro" data-a="foraBanco" data-v="${esc(m.banco)}">Não uso esse banco</button>`
+        : `<button type="button" class="bt sec" data-a="irDaFolha" data-v="comparar/${onde}">Ver ${onde === 'trocar' ? 'a troca' : 'no mercado'}</button>`}</div></div>`;
   }
 
   /* ============ Aplicação: cadastrar e editar ============ */
@@ -1155,7 +1186,7 @@
     comparar: v => irPara('comparar/' + v),
     filtroMercado: v => { E.filtroMercado = v; E.quantos = 12; desenhar(true); },
     maisMercado: () => { E.quantos += 20; desenhar(true); },
-    doMercado: v => { const o = E.mercado.ofertas.find(x => x.id === v); if (o) formOferta({ banco: o.banco, produto: o.tipo + (o.emissor ? ' ' + o.emissor : ''), idx: o.idx, taxa: o.taxa, minimo: o.aplicMin, liquidez: o.resgate === 'diaria' ? 'diaria' : 'vencimento', prazoDias: o.resgate === 'diaria' ? null : { ate1: 360, '1a3': 720, '3mais': 1440 }[o.prazo], letra: o.tipo[0] === 'L', garantia: 'fgc', obs: (o.min != null ? 'Taxa “até”. ' : '') + 'Vista no Open Finance em ' + C.dataBR(o.em || E.hj) + '. Confirmar taxa e prazo no banco.' }); },
+    doMercado: v => { const o = E.mercado.ofertas.find(x => x.id === v); if (o) formOferta({ banco: o.banco, produto: o.tipo + (o.emissor ? ' ' + o.emissor : ''), idx: o.idx, taxa: C.taxaReal(o), minimo: o.aplicMin, liquidez: o.resgate === 'diaria' ? 'diaria' : 'vencimento', prazoDias: o.resgate === 'diaria' ? null : { ate1: 360, '1a3': 720, '3mais': 1440 }[o.prazo], letra: o.tipo[0] === 'L', garantia: 'fgc', obs: (o.tipica != null ? 'Taxa típica; a máxima é ' + C.textoTaxa(o.idx, o.taxa) + '. ' : o.min != null ? 'Taxa “até”. ' : '') + 'Vista no Open Finance em ' + C.dataBR(o.em || E.hj) + '. Confirmar taxa e prazo no banco.' }); },
     doTesouro: v => {
       const t = ((E.mercado.tesouro || {}).titulos || []).find(x => x.nome === v);
       if (!t) return;
@@ -1169,6 +1200,13 @@
     irDaFolha: async v => { await fecharFolha(); irPara(v); },
     simPrazo: v => { estadoSim().venc = C.soma(E.hj, +v); desenhar(true); },
     verMelhores: async () => { await salvarCfg({ ordem: 'nota' }); E.filtroBanco = ''; irPara('carteira'); },
+    foraBanco: async v => {
+      await salvarCfg({ bancosFora: [...new Set((E.cfg.bancosFora || []).concat(v))] });
+      await fecharFolha(); desenhar(true);
+      recado(v + ' saiu das comparações.', { t: 'Desfazer', f: async () => { await salvarCfg({ bancosFora: (E.cfg.bancosFora || []).filter(b => b !== v) }); desenhar(true); } });
+    },
+    maisMeses: () => { E.mesesVer = Math.min(60, (E.mesesVer || 36) + 12); desenhar(true); },
+    voltarBanco: async v => { await salvarCfg({ bancosFora: (E.cfg.bancosFora || []).filter(b => b !== v) }); desenhar(true); },
     verLiquido: async v => { await salvarCfg({ verLiquido: !!v }); desenhar(true); },
     oferta: v => formOferta(E.ofertas.find(o => o.id === v)),
     novaOferta: () => formOferta({}),
@@ -1215,6 +1253,7 @@
     prazo: el => salvarCfg({ prazo: +el.value }),
     diasAviso: el => salvarCfg({ diasAviso: +el.value }),
     cenario: async el => { await salvarCfg({ cenario: el.value === 'atual' ? 'atual' : 'focus' }); Object.assign(E, await D.tudo()); },
+    compararCom: el => salvarCfg({ compararCom: el.value === 'todos' ? 'todos' : 'meus' }),
     soMeus: el => { E.soMeus = el.checked; },
     verPromo: el => { E.verPromo = el.checked; }
   };

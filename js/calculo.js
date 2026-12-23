@@ -440,31 +440,49 @@
   }
   const SEM_IR = { isento: false, fixo: null };
   const ehLetra = tipo => tipo === 'LCI' || tipo === 'LCA';
+  /* taxa que conta numa oferta do mercado: a típica (a do meio do que os clientes conseguiram, publicada pelo banco);
+     sem ela, a única ou a máxima ("até") */
+  const taxaReal = o => o.tipica != null ? o.tipica : o.taxa;
+  const soMaxima = o => o.min != null && o.tipica == null;
+  const textoOferta = o => (soMaxima(o) ? 'até ' : '') + textoTaxa(o.idx, taxaReal(o));
   function candMercado(o, ctx, hj) {
     const classe = o.resgate === 'diaria' ? 'diaria' : o.prazo, ir = ehLetra(o.tipo) ? irOferta({ letra: true }, hj) : SEM_IR;
-    return { fonte: 'mercado', id: o.id, classe, carencia: o.resgate === 'carencia', ir, regra: { idx: o.idx, taxa: o.taxa }, minimo: o.aplicMin || 0, banco: o.banco, tipo: o.tipo,
-      nome: o.banco + ' · ' + o.tipo + ' ' + (o.min != null ? 'até ' : '') + textoTaxa(o.idx, o.taxa), pct: pctComparavel(anual(o.idx, o.taxa, ctx), ir, ctx, classe) };
+    return { fonte: 'mercado', id: o.id, classe, carencia: o.resgate === 'carencia', ir, regra: { idx: o.idx, taxa: taxaReal(o) }, minimo: o.aplicMin || 0, banco: o.banco, tipo: o.tipo,
+      nome: o.banco + ' · ' + o.tipo + ' ' + textoOferta(o), pct: pctComparavel(anual(o.idx, taxaReal(o), ctx), ir, ctx, classe) };
   }
   function candTesouro(t, ctx, hj) {
     const x = taxaTesouro(t, ctx), classe = t.idx === 'SELIC' ? 'diaria' : classeDias(dias(hj, t.venc));
     return { fonte: 'tesouro', id: t.nome, classe, ir: SEM_IR, regra: x, minimo: 0, banco: 'Tesouro Direto', nome: t.nome, venc: t.venc, mercadoDiario: t.idx !== 'SELIC',
       pct: pctComparavel(anual(x.idx, x.taxa, ctx), SEM_IR, ctx, classe) };
   }
-  /* tudo o que dá para aplicar hoje: mercado (só taxa única, sem promoção), as suas taxas com vaga e o Tesouro */
+  /* tudo o que dá para aplicar hoje: mercado (taxa única ou típica, sem promoção, vista nos últimos 7 dias), as suas taxas
+     com vaga e o Tesouro. cfg.compararCom 'meus' (padrão): do mercado, só bancos onde você já tem dinheiro ou taxa salva;
+     cfg.bancosFora: bancos que você não quer usar */
   function candidatos(est, hj) {
-    const l = [], ctx = est.ctx, m = est.mercado || {};
-    for (const o of m.ofertas || []) if (!o.promo && o.min == null) l.push(candMercado(o, ctx, hj));
+    const l = [], ctx = est.ctx, m = est.mercado || {}, cfg = est.cfg || {};
+    const meus = [...new Set((est.posicoes || []).map(p => p.banco).concat((est.ofertas || []).map(o => o.banco)))];
+    const meu = b => meus.some(x => mesmaMarca(x, b)), fora = b => (cfg.bancosFora || []).some(x => mesmaMarca(x, b));
+    for (const o of m.ofertas || []) {
+      if (o.promo || soMaxima(o) || fora(o.banco) || (o.em && dias(o.em, hj) > 7)) continue;
+      const proprio = meu(o.banco);
+      if (!proprio && cfg.compararCom !== 'todos') continue;
+      const c = candMercado(o, ctx, hj);
+      c.precisaConta = !proprio;
+      l.push(c);
+    }
     for (const o of est.ofertas || []) {
-      if (o.disponivel === false || (o.fim && o.fim <= hj) || (o.abreAte && o.abreAte < hj)) continue;
+      if (o.disponivel === false || (o.fim && o.fim <= hj) || (o.abreAte && o.abreAte < hj) || fora(o.banco)) continue;
       const livre = vaga(o, est.posicoes, ctx, hj);
       if (livre < 1) continue;
       const classe = o.liquidez === 'vencimento' ? classeDias(o.prazoDias) : 'diaria', ir = irOferta(o, hj);
       l.push({ fonte: 'taxas', id: o.id, classe, ir, regra: regraOferta(o), minimo: o.minimo || 0, livre, oferta: o, banco: o.banco, produto: o.produto, garantia: o.garantia,
         nome: o.banco + ' · ' + o.produto + ' ' + textoTaxa(o.idx, o.taxa), pct: pctComparavel(anual(o.idx, o.taxa, ctx), ir, ctx, classe) });
     }
-    for (const t of (m.tesouro && m.tesouro.titulos) || []) l.push(candTesouro(t, ctx, hj));
+    if (!fora('Tesouro Direto')) for (const t of (m.tesouro && m.tesouro.titulos) || []) l.push(candTesouro(t, ctx, hj));
     return l.sort((a, b) => b.pct - a.pct);
   }
+  /* último dia do mês, n meses depois do mês de s */
+  const fimDoMes = (s, n) => dt(Math.round(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) + (n || 0), 1) / MS) - 1);
   /* o que mais rende com resgate igual ou mais fácil, que aceite o valor */
   const melhorPara = (cands, classe, valor, pular) =>
     cands.find(c => ORDEM_CLASSE[c.classe] <= ORDEM_CLASSE[classe] && !(c.minimo > valor) && !(pular && pular(c))) || null;
@@ -540,6 +558,6 @@
     aliqIOF, aliqIR, proximaFaixa, impostos, letraIsenta, irOferta, LETRAS_ISENTAS_ATE, IR_LETRAS, contexto, cdiEm, anual, emCDI, textoTaxa, evoluir,
     situacao, taxaImplicita, conferirTaxa, resumo, simular, projetar, cdiMedio, vaga, ligada, vencOferta, ranquear, repartir, trocas,
     norm, mesmaMarca, ehCampanha, regraDe, regraOferta, DEPOIS,
-    CUSTODIA, taxaTesouro, classeDias, pctComparavel, candMercado, candTesouro, candidatos, melhorPara, garantiaDe, GARANTIA, notas, notasPosicao
+    taxaReal, soMaxima, textoOferta, CUSTODIA, taxaTesouro, classeDias, pctComparavel, candMercado, candTesouro, candidatos, melhorPara, garantiaDe, GARANTIA, notas, notasPosicao, fimDoMes
   };
 })(typeof self !== 'undefined' ? self : this);
